@@ -1,0 +1,6 @@
+/dev
+/todo
+*.logs
+/source
+target/
+**/target/

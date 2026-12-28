@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/se1-import",
+    "crates/opencityscape-studio",
+    "tools/gro-inspector",
+]
+
+[workspace.package]
+version = "0.2.0"
+edition = "2021"
+license = "MIT"
+repository = "https://github.com/isaiahboland-dotcom/Open-Cityscape"

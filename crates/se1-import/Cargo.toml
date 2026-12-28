@@ -1,0 +1,11 @@
+[package]
+name = "se1-import"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Independent Rust Serious Engine 1 .tex, .mdl, .wld codec and .gro packer"
+repository.workspace = true
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
+png = "0.17"

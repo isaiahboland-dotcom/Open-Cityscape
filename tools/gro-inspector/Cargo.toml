@@ -1,0 +1,10 @@
+[package]
+name = "gro-inspector"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "PKZIP .gro archive and loose-asset inspector for Carnivores: Cityscape"
+repository.workspace = true
+
+[dependencies]
+zip = { version = "2", default-features = false, features = ["deflate"] }
