@@ -84,3 +84,5 @@ To install an override mod, drop the generated `.gro` file into your *Carnivores
 ## Provenance & Legal Notice
 
 No retail executables or DLLs are disassembled, decompiled, or inspected, and no retail game assets are included in this repository. Format specifications under `docs/specs/` are derived from `Croteam-official/Serious-Engine` (GPL-2.0) and empirical archive inspection, with consulted source files tracked in [docs/specs/PROVENANCE.md](docs/specs/PROVENANCE.md).
+
+This was produced with the help of Gemini
