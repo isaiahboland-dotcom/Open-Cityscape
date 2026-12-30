@@ -76,11 +76,11 @@ fn config_path() -> Option<PathBuf> {
         if appdata.is_empty() {
             return None;
         }
-        return Some(
+        Some(
             PathBuf::from(appdata)
                 .join("opencityscape")
                 .join("studio.cfg"),
-        );
+        )
     }
     #[cfg(not(windows))]
     {
