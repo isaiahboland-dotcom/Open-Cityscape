@@ -26,6 +26,8 @@ pub struct WldInspectorState {
     pub scroll_to_selected: bool,
     pub bg_color_hex: String,
     pub show_deleted: bool,
+    pub brush_tex_search: String,
+    pub brush_tex_edits: Vec<String>,
     pub dirty: bool,
 }
 
@@ -37,6 +39,7 @@ impl WldInspectorState {
         let textures = WldTextureCache::load(ctx, vfs, &render_mesh.texture_paths);
         let viewport = WldViewportState::from_mesh(&render_mesh);
         let bg_color_hex = format!("0x{:08X}", wld.background_color);
+        let brush_tex_edits = wld.brush_dict_entries.clone();
         Self {
             wld,
             stats,
@@ -50,6 +53,8 @@ impl WldInspectorState {
             scroll_to_selected: false,
             bg_color_hex,
             show_deleted: false,
+            brush_tex_search: String::new(),
+            brush_tex_edits,
             dirty: false,
         }
     }
@@ -59,6 +64,38 @@ impl WldInspectorState {
         self.stats = self.wld.stats();
         self.class_counts = compute_class_counts(&self.wld);
     }
+
+    /// Rebuilds the 3D render mesh and reloads brush textures from the VFS.
+    pub fn refresh_preview(&mut self, ctx: &egui::Context, vfs: &AssetIndex) {
+        self.render_mesh = WldRenderMesh::from_wld(&self.wld);
+        self.textures = WldTextureCache::load(ctx, vfs, &self.render_mesh.texture_paths);
+    }
+}
+
+/// Replaces a brush texture dictionary entry and updates every matching polygon texture layer.
+/// Returns `false` if `index` is out of bounds or the path is unchanged.
+pub fn swap_brush_texture(wld: &mut WldFile, index: usize, new_path: String) -> bool {
+    let Some(entry) = wld.brush_dict_entries.get_mut(index) else {
+        return false;
+    };
+    if *entry == new_path {
+        return false;
+    }
+    let old_path = std::mem::replace(entry, new_path.clone());
+    for brush in &mut wld.brushes {
+        for mip in &mut brush.mips {
+            for sector in &mut mip.sectors {
+                for poly in &mut sector.polygons {
+                    for layer in &mut poly.textures {
+                        if layer.texture_file == old_path {
+                            layer.texture_file = new_path.clone();
+                        }
+                    }
+                }
+            }
+        }
+    }
+    true
 }
 
 fn compute_class_counts(wld: &WldFile) -> Vec<(String, usize)> {
@@ -152,6 +189,9 @@ pub fn draw_wld_inspector(
         }
         if ui.button("Apply WLD Patch...").clicked() {
             action = Some(InspectorAction::ApplyWldPatch);
+        }
+        if ui.button("Play Map in Engine").clicked() {
+            action = Some(InspectorAction::PlayInEngine);
         }
         if is_staged && ui.button("Revert Override").clicked() {
             action = Some(InspectorAction::RevertOverride);
@@ -336,6 +376,71 @@ pub fn draw_wld_inspector(
                             state.entity_search.clear();
                         }
                     }
+                }
+            }
+        });
+
+    let brush_tex_count = state.wld.brush_dict_entries.len();
+    egui::CollapsingHeader::new(format!("Brush Textures ({brush_tex_count})"))
+        .id_salt("wld_brush_textures_header")
+        .default_open(false)
+        .show(ui, |ui| {
+            if state.brush_tex_edits.len() != brush_tex_count {
+                state.brush_tex_edits = state.wld.brush_dict_entries.clone();
+            }
+            ui.horizontal(|ui| {
+                ui.label("Search:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut state.brush_tex_search)
+                        .hint_text("Filter texture path...")
+                        .desired_width(240.0),
+                );
+            });
+            let query = state.brush_tex_search.trim().to_ascii_lowercase();
+            let mut apply_idx: Option<usize> = None;
+            egui::ScrollArea::vertical()
+                .id_salt("wld_brush_textures_scroll")
+                .max_height(220.0)
+                .show(ui, |ui| {
+                    egui::Grid::new("wld_brush_textures_grid")
+                        .num_columns(3)
+                        .striped(true)
+                        .spacing([8.0, 4.0])
+                        .show(ui, |ui| {
+                            for idx in 0..brush_tex_count {
+                                let current = &state.wld.brush_dict_entries[idx];
+                                let edit = &mut state.brush_tex_edits[idx];
+                                if !query.is_empty()
+                                    && !current.to_ascii_lowercase().contains(&query)
+                                    && !edit.to_ascii_lowercase().contains(&query)
+                                {
+                                    continue;
+                                }
+                                ui.monospace(format!("{idx}:"));
+                                let resp = ui.add(
+                                    egui::TextEdit::singleline(edit)
+                                        .desired_width(320.0)
+                                        .font(egui::TextStyle::Monospace),
+                                );
+                                let enter = resp.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                                let changed = edit != current;
+                                if ui
+                                    .add_enabled(changed, egui::Button::new("Apply"))
+                                    .clicked()
+                                    || (changed && enter)
+                                {
+                                    apply_idx = Some(idx);
+                                }
+                                ui.end_row();
+                            }
+                        });
+                });
+            if let Some(idx) = apply_idx {
+                let new_path = state.brush_tex_edits[idx].clone();
+                if swap_brush_texture(&mut state.wld, idx, new_path) {
+                    state.dirty = true;
+                    action = Some(InspectorAction::RefreshWldPreview);
                 }
             }
         });
@@ -890,5 +995,149 @@ fn draw_property_value(ui: &mut egui::Ui, val: &mut PropertyValue) -> bool {
             ui.monospace("Matrix3x3 (read-only)");
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use se1_import::wld::{
+        BackdropParams, Brush, BrushMip, BrushPolygon, BrushPolygonProperties, BrushSector,
+        BrushTextureLayer, ShadowMapMeta, WorldInfo,
+    };
+    use se1_import::Placement3D;
+
+    #[test]
+    fn test_swap_brush_texture_updates_dict_and_polygons() {
+        let poly_tex_0 = BrushTextureLayer {
+            texture_file: "Textures/Old.tex".to_string(),
+            ..Default::default()
+        };
+        let poly_tex_1 = BrushTextureLayer {
+            texture_file: "Textures/Keep.tex".to_string(),
+            ..Default::default()
+        };
+        let poly_tex_2 = BrushTextureLayer::default();
+
+        let poly = BrushPolygon {
+            plane_index: 0,
+            color: 0,
+            flags: 0,
+            textures: [poly_tex_0, poly_tex_1, poly_tex_2],
+            properties: BrushPolygonProperties::default(),
+            poly_edges: Vec::new(),
+            tri_verts: Vec::new(),
+            tri_elems: Vec::new(),
+            shadow_map: ShadowMapMeta {
+                tag: *b"SHM\0",
+                flags: 0,
+                first_mip_level: 0,
+                mex_offset_x: 0,
+                mex_offset_y: 0,
+                mex_width: 0,
+                mex_height: 0,
+                layer_chunk: None,
+                shal_version: 0,
+                poly_size_u: 0,
+                poly_size_v: 0,
+                layers: Vec::new(),
+            },
+            shadow_color: 0,
+        };
+
+        let mut wld = WldFile {
+            build_major: None,
+            brush_world_info: None,
+            has_brush_dict: true,
+            brush_dict_entries: vec![
+                "Textures/Old.tex".to_string(),
+                "Textures/Keep.tex".to_string(),
+            ],
+            brushes: vec![Brush {
+                version: 0,
+                mips: vec![BrushMip {
+                    has_brmp: false,
+                    legacy_mip_factor: None,
+                    max_distance: 100.0,
+                    sectors: vec![BrushSector {
+                        has_bsc_tag: false,
+                        version: 0,
+                        name: String::new(),
+                        color: 0,
+                        ambient: 0,
+                        flags: 0,
+                        flags2: 0,
+                        vis_flags: 0,
+                        vertices: Vec::new(),
+                        planes: Vec::new(),
+                        edges: Vec::new(),
+                        bpo_version: 0,
+                        polygons: vec![poly],
+                        has_bsp0: false,
+                        bsp_nodes: Vec::new(),
+                    }],
+                }],
+            }],
+            has_psls: false,
+            portal_sector_links: Vec::new(),
+            has_trar: false,
+            terrain_count: 0,
+            has_state_dict: false,
+            state_dict_entries: Vec::new(),
+            state_version: 0,
+            world_info: WorldInfo {
+                has_dtrs: false,
+                world_name: String::new(),
+                spawn_flags: 0,
+                description: String::new(),
+                has_ssm3: false,
+                missions: Vec::new(),
+            },
+            background_color: 0,
+            has_nfid: false,
+            next_entity_id: 1,
+            bg_viewer_id: -1,
+            backdrop: BackdropParams {
+                up_file: String::new(),
+                front_file: String::new(),
+                right_file: String::new(),
+                params: [0.0; 12],
+            },
+            backdrop_object: String::new(),
+            view_focus: Placement3D {
+                position: [0.0; 3],
+                angles: [0.0; 3],
+            },
+            view_target_dist: 10.0,
+            thumb_focus: None,
+            entity_by_id: false,
+            entities: Vec::new(),
+            has_enor: false,
+            entity_order: Vec::new(),
+            has_esl2: false,
+            entity_sector_links: Vec::new(),
+        };
+
+        assert!(!swap_brush_texture(
+            &mut wld,
+            99,
+            "Textures/X.tex".to_string()
+        ));
+        assert!(!swap_brush_texture(
+            &mut wld,
+            0,
+            "Textures/Old.tex".to_string()
+        ));
+        assert!(swap_brush_texture(
+            &mut wld,
+            0,
+            "Textures/New.tex".to_string()
+        ));
+
+        assert_eq!(wld.brush_dict_entries[0], "Textures/New.tex");
+        assert_eq!(wld.brush_dict_entries[1], "Textures/Keep.tex");
+        let layers = &wld.brushes[0].mips[0].sectors[0].polygons[0].textures;
+        assert_eq!(layers[0].texture_file, "Textures/New.tex");
+        assert_eq!(layers[1].texture_file, "Textures/Keep.tex");
     }
 }

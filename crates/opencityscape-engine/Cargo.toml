@@ -16,6 +16,7 @@ path = "src/main.rs"
 
 [dependencies]
 se1-import = { path = "../se1-import" }
+rfd = { version = "0.15", default-features = false, features = ["xdg-portal", "async-std"] }
 zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [target.'cfg(windows)'.dependencies]

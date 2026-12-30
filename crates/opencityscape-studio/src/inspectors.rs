@@ -42,6 +42,10 @@ pub enum InspectorAction {
     ExportWldJson,
     ExportWldObj,
     ApplyWldPatch,
+    ExportRaw,
+    ReplaceRaw,
+    PlayInEngine,
+    RefreshWldPreview,
     RevertOverride,
 }
 
@@ -400,6 +404,18 @@ pub fn draw_inspector(
         }
         LoadedAsset::Other { size } => {
             ui.label(format!("Unsupported preview type ({size} bytes)."));
+            ui.add_space(6.0);
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Export Raw...").clicked() {
+                    action = Some(InspectorAction::ExportRaw);
+                }
+                if ui.button("Replace Raw File...").clicked() {
+                    action = Some(InspectorAction::ReplaceRaw);
+                }
+                if is_staged && ui.button("Revert Override").clicked() {
+                    action = Some(InspectorAction::RevertOverride);
+                }
+            });
         }
         LoadedAsset::Error(msg) => {
             ui.colored_label(Color32::LIGHT_RED, msg);

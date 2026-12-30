@@ -1,8 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod app;
+mod config;
+mod engine_launch;
 mod inspectors;
 mod mdl_viewport;
+mod tools;
 mod vfs;
 mod wld_inspector;
 mod wld_viewport;

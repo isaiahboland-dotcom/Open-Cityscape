@@ -270,8 +270,24 @@ impl AssetIndex {
         self.staged.insert(rel_path, bytes);
     }
 
+    pub fn stage_new_asset(
+        &mut self,
+        raw_rel_path: &str,
+        bytes: Vec<u8>,
+    ) -> Result<String, String> {
+        let rel_path = normalize_gro_path(raw_rel_path).map_err(|e| e.to_string())?;
+        self.staged.insert(rel_path.clone(), bytes);
+        Ok(rel_path)
+    }
+
     pub fn revert_override(&mut self, rel_path: &str) -> bool {
         self.staged.remove(rel_path).is_some()
+    }
+
+    pub fn revert_all_overrides(&mut self) -> usize {
+        let count = self.staged.len();
+        self.staged.clear();
+        count
     }
 
     pub fn is_staged(&self, rel_path: &str) -> bool {
@@ -282,13 +298,64 @@ impl AssetIndex {
         self.staged.len()
     }
 
+    /// Returns a sorted union of indexed retail/loose entries and staged overrides,
+    /// so newly added or `.gro`-imported assets appear in the browser.
+    pub fn visible_entries(&self) -> Vec<(String, AssetKind)> {
+        let mut map: BTreeMap<String, AssetKind> = self
+            .entries
+            .iter()
+            .map(|(k, v)| (k.clone(), v.kind))
+            .collect();
+        for k in self.staged.keys() {
+            map.entry(k.clone())
+                .or_insert_with(|| AssetKind::from_path(k));
+        }
+        map.into_iter().collect()
+    }
+
+    /// Imports all non-directory entries from an existing `.gro` PKZIP archive
+    /// into the staged overrides layer so modders can reopen and continue editing.
+    pub fn import_override_gro(&mut self, gro_path: &Path) -> Result<usize, String> {
+        let file = File::open(gro_path).map_err(|e| format!("open {}: {e}", gro_path.display()))?;
+        let mut archive = zip::ZipArchive::new(file)
+            .map_err(|e| format!("read zip {}: {e}", gro_path.display()))?;
+        let mut count = 0usize;
+        for i in 0..archive.len() {
+            let mut entry = archive
+                .by_index(i)
+                .map_err(|e| format!("zip entry {i} in {}: {e}", gro_path.display()))?;
+            if entry.is_dir() {
+                continue;
+            }
+            let raw_name = entry.name().to_string();
+            let rel_path = normalize_gro_path(&raw_name)
+                .map_err(|e| format!("invalid path '{raw_name}' in {}: {e}", gro_path.display()))?;
+            let mut buf = Vec::with_capacity(entry.size() as usize);
+            entry
+                .read_to_end(&mut buf)
+                .map_err(|e| format!("extract '{raw_name}': {e}"))?;
+            self.staged.insert(rel_path, buf);
+            count += 1;
+        }
+        Ok(count)
+    }
+
     /// Exports all staged overrides into a non-destructive PKZIP `.gro` archive.
     /// Returns the number of exported entries.
     pub fn export_override_gro(&self, output_path: &Path) -> Result<usize, String> {
+        self.export_override_gro_with_options(output_path, GroPackOptions::default())
+    }
+
+    /// Exports all staged overrides into a `.gro` archive with custom pack options.
+    pub fn export_override_gro_with_options(
+        &self,
+        output_path: &Path,
+        opts: GroPackOptions,
+    ) -> Result<usize, String> {
         let count = self.staged.len();
         let gro_bytes = pack_override(
             self.staged.iter().map(|(k, v)| (k.as_str(), v.as_slice())),
-            GroPackOptions::default(),
+            opts,
         )
         .map_err(|e| e.to_string())?;
         if let Some(parent) = output_path.parent() {
@@ -467,6 +534,64 @@ mod tests {
         assert_eq!(tree.files, vec!["TestMap.wld"]);
         assert!(tree.dirs.contains_key("Models"));
         assert!(tree.dirs.contains_key("Textures"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_import_gro_new_asset_visible_and_revert_all() {
+        let dir = make_temp_dir("import_gro");
+        let base_gro = pack_override(
+            [("Textures/Base.tex", b"base_tex".as_slice())],
+            GroPackOptions::default(),
+        )
+        .unwrap();
+        fs::write(dir.join("Carnivores_CS_1_00.gro"), base_gro).unwrap();
+
+        let mod_gro_path = dir.join("my_mod.gro");
+        let mod_gro = pack_override(
+            [
+                ("Textures/Base.tex", b"mod_base_tex".as_slice()),
+                ("Sounds/Roar.wav", b"roar_data".as_slice()),
+            ],
+            GroPackOptions::default(),
+        )
+        .unwrap();
+        fs::write(&mod_gro_path, mod_gro).unwrap();
+
+        let mut idx = AssetIndex::load_from_game_dir(&dir).unwrap();
+        assert_eq!(idx.visible_entries().len(), 1);
+
+        let imported = idx.import_override_gro(&mod_gro_path).unwrap();
+        assert_eq!(imported, 2);
+        assert_eq!(idx.staged_count(), 2);
+
+        let (base_bytes, staged) = idx.read_asset("Textures/Base.tex").unwrap();
+        assert!(staged);
+        assert_eq!(base_bytes, b"mod_base_tex");
+
+        let (roar_bytes, staged) = idx.read_asset("Sounds/Roar.wav").unwrap();
+        assert!(staged);
+        assert_eq!(roar_bytes, b"roar_data");
+
+        let added = idx
+            .stage_new_asset(r"Models\Custom\Dino.mdl", b"new_mdl".to_vec())
+            .unwrap();
+        assert_eq!(added, "Models/Custom/Dino.mdl");
+        assert!(idx
+            .stage_new_asset("../escape.mdl", b"bad".to_vec())
+            .is_err());
+
+        let visible = idx.visible_entries();
+        assert_eq!(visible.len(), 3);
+        assert!(visible.contains(&("Models/Custom/Dino.mdl".to_string(), AssetKind::Mdl)));
+        assert!(visible.contains(&("Sounds/Roar.wav".to_string(), AssetKind::Other)));
+        assert!(visible.contains(&("Textures/Base.tex".to_string(), AssetKind::Tex)));
+
+        let cleared = idx.revert_all_overrides();
+        assert_eq!(cleared, 3);
+        assert_eq!(idx.staged_count(), 0);
+        assert_eq!(idx.visible_entries().len(), 1);
 
         let _ = fs::remove_dir_all(&dir);
     }
