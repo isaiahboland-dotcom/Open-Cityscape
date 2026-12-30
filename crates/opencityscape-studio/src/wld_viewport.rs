@@ -63,9 +63,10 @@ impl WldTextureCache {
                     return None;
                 }
                 let uv_scale = match tex.meta.as_ref() {
-                    Some(m) if m.mex_width > 0 && m.mex_height > 0 => {
-                        [1024.0 / (m.mex_width as f32), 1024.0 / (m.mex_height as f32)]
-                    }
+                    Some(m) if m.mex_width > 0 && m.mex_height > 0 => [
+                        1024.0 / (m.mex_width as f32),
+                        1024.0 / (m.mex_height as f32),
+                    ],
                     _ => [1.0, 1.0],
                 };
                 let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
@@ -570,7 +571,8 @@ pub fn draw_wld_viewport(
                 continue;
             }
         }
-        let avg_z = (state.cam_verts[i0][2] + state.cam_verts[i1][2] + state.cam_verts[i2][2]) / 3.0;
+        let avg_z =
+            (state.cam_verts[i0][2] + state.cam_verts[i1][2] + state.cam_verts[i2][2]) / 3.0;
         let lambert = dot3(tri.normal, light_dir).max(0.0);
 
         let (tex_id, uvs, color) = if is_textured {
@@ -582,7 +584,11 @@ pub fn draw_wld_viewport(
                     [tri.uvs[1][0] * sx, tri.uvs[1][1] * sy],
                     [tri.uvs[2][0] * sx, tri.uvs[2][1] * sy],
                 ];
-                (cached.handle.id(), scaled_uvs, Color32::from_rgb(lit, lit, lit))
+                (
+                    cached.handle.id(),
+                    scaled_uvs,
+                    Color32::from_rgb(lit, lit, lit),
+                )
             } else {
                 let intensity = 0.28 + 0.72 * lambert;
                 let c = Color32::from_rgb(
@@ -952,7 +958,8 @@ mod tests {
             },
         ];
         assert_eq!(
-            find_picked_entity(&projected, Pos2::new(101.0, 100.0), 10.0).map(|i| projected[i].entity_id),
+            find_picked_entity(&projected, Pos2::new(101.0, 100.0), 10.0)
+                .map(|i| projected[i].entity_id),
             Some(2)
         );
         assert_eq!(

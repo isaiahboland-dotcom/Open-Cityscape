@@ -663,10 +663,22 @@ fn vanilla_wld_phase2_trailer_and_sound_json_patch() {
                     .expect("patched sound property");
                 match &pprop.value {
                     PropertyValue::SoundObject(s2) => {
-                        assert_eq!(s2.sound_file, snd.sound_file, "{label} sound_file preserved");
-                        assert!((s2.params.falloff - new_falloff).abs() < 1e-4, "{label} falloff");
-                        assert!((s2.params.hotspot - new_hotspot).abs() < 1e-4, "{label} hotspot");
-                        assert!((s2.params.max_vol - new_max_vol).abs() < 1e-4, "{label} max_vol");
+                        assert_eq!(
+                            s2.sound_file, snd.sound_file,
+                            "{label} sound_file preserved"
+                        );
+                        assert!(
+                            (s2.params.falloff - new_falloff).abs() < 1e-4,
+                            "{label} falloff"
+                        );
+                        assert!(
+                            (s2.params.hotspot - new_hotspot).abs() < 1e-4,
+                            "{label} hotspot"
+                        );
+                        assert!(
+                            (s2.params.max_vol - new_max_vol).abs() < 1e-4,
+                            "{label} max_vol"
+                        );
                         assert!((s2.params.pitch - new_pitch).abs() < 1e-4, "{label} pitch");
                         assert_eq!(s2.params.flags as u32, new_flags, "{label} flags");
                         assert_eq!(
@@ -689,6 +701,9 @@ fn vanilla_wld_phase2_trailer_and_sound_json_patch() {
         }
     }
 
-    assert!(tested_trailer, "no vanilla entity with RationalTrailer found");
+    assert!(
+        tested_trailer,
+        "no vanilla entity with RationalTrailer found"
+    );
     assert!(tested_sound, "no vanilla entity with SoundObject found");
 }

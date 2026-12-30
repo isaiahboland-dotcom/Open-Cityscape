@@ -182,23 +182,62 @@ fn prop_value_to_json(value: &PropertyValue) -> JsonValue {
 
 fn sound_params_to_json(p: &SoundObjectParams) -> JsonValue {
     JsonValue::Object(vec![
-        ("dropped_out".into(), JsonValue::Number(p.dropped_out as f64)),
-        ("flags".into(), JsonValue::Str(format_hex_u32(p.flags as u32))),
+        (
+            "dropped_out".into(),
+            JsonValue::Number(p.dropped_out as f64),
+        ),
+        (
+            "flags".into(),
+            JsonValue::Str(format_hex_u32(p.flags as u32)),
+        ),
         ("left_vol".into(), JsonValue::Number(p.left_vol as f64)),
         ("right_vol".into(), JsonValue::Number(p.right_vol as f64)),
-        ("left_filter".into(), JsonValue::Number(p.left_filter as f64)),
-        ("right_filter".into(), JsonValue::Number(p.right_filter as f64)),
-        ("pitch_shift".into(), JsonValue::Number(p.pitch_shift as f64)),
-        ("phase_shift".into(), JsonValue::Number(p.phase_shift as f64)),
+        (
+            "left_filter".into(),
+            JsonValue::Number(p.left_filter as f64),
+        ),
+        (
+            "right_filter".into(),
+            JsonValue::Number(p.right_filter as f64),
+        ),
+        (
+            "pitch_shift".into(),
+            JsonValue::Number(p.pitch_shift as f64),
+        ),
+        (
+            "phase_shift".into(),
+            JsonValue::Number(p.phase_shift as f64),
+        ),
         ("delay".into(), JsonValue::Number(p.delay as f64)),
         ("delayed".into(), JsonValue::Number(p.delayed as f64)),
-        ("last_left_vol".into(), JsonValue::Number(p.last_left_vol as f64)),
-        ("last_right_vol".into(), JsonValue::Number(p.last_right_vol as f64)),
-        ("last_left_sample".into(), JsonValue::Number(p.last_left_sample as f64)),
-        ("last_right_sample".into(), JsonValue::Number(p.last_right_sample as f64)),
-        ("left_offset".into(), JsonValue::Number(p.left_offset as f64)),
-        ("right_offset".into(), JsonValue::Number(p.right_offset as f64)),
-        ("offset_delta".into(), JsonValue::Number(p.offset_delta as f64)),
+        (
+            "last_left_vol".into(),
+            JsonValue::Number(p.last_left_vol as f64),
+        ),
+        (
+            "last_right_vol".into(),
+            JsonValue::Number(p.last_right_vol as f64),
+        ),
+        (
+            "last_left_sample".into(),
+            JsonValue::Number(p.last_left_sample as f64),
+        ),
+        (
+            "last_right_sample".into(),
+            JsonValue::Number(p.last_right_sample as f64),
+        ),
+        (
+            "left_offset".into(),
+            JsonValue::Number(p.left_offset as f64),
+        ),
+        (
+            "right_offset".into(),
+            JsonValue::Number(p.right_offset as f64),
+        ),
+        (
+            "offset_delta".into(),
+            JsonValue::Number(p.offset_delta as f64),
+        ),
         ("falloff".into(), JsonValue::Number(p.falloff as f64)),
         ("hotspot".into(), JsonValue::Number(p.hotspot as f64)),
         ("max_vol".into(), JsonValue::Number(p.max_vol as f64)),
@@ -213,10 +252,9 @@ fn apply_sound_params_patch(p: &mut SoundObjectParams, val: &JsonValue, ctx: &st
     let patch_f32 = |field: &mut f32, key: &str| -> Result<()> {
         if let Some(v) = val.get(key) {
             if !matches!(v, JsonValue::Null) {
-                *field = v
-                    .as_f64()
-                    .ok_or_else(|| Error::new(0, format!("expected number for {ctx}.params.{key}")))?
-                    as f32;
+                *field = v.as_f64().ok_or_else(|| {
+                    Error::new(0, format!("expected number for {ctx}.params.{key}"))
+                })? as f32;
             }
         }
         Ok(())
@@ -279,10 +317,9 @@ fn apply_entity_trailer_patch(
     {
         if let Some(hv) = val.get("health") {
             if !matches!(hv, JsonValue::Null) {
-                *health = hv
-                    .as_f64()
-                    .ok_or_else(|| Error::new(0, format!("expected number for {ctx}.trailer.health")))?
-                    as f32;
+                *health = hv.as_f64().ok_or_else(|| {
+                    Error::new(0, format!("expected number for {ctx}.trailer.health"))
+                })? as f32;
             }
         }
         if let Some(rat) = rational.as_mut() {

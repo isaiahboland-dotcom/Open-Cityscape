@@ -384,7 +384,8 @@ impl EntityTrailer {
                     let mut state_stack = Vec::with_capacity(sc as usize);
                     for i in 0..sc as usize {
                         let off = 12 + i * 4;
-                        state_stack.push(i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
+                        state_stack
+                            .push(i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
                     }
                     let extra_bytes = bytes[rat_end..].to_vec();
                     return Self::Live {
@@ -1803,7 +1804,10 @@ mod tests {
 
         // Raw fallback: len == 8
         let raw8 = vec![1, 2, 3, 4, 5, 6, 7, 8];
-        assert_eq!(EntityTrailer::from_bytes(&raw8), EntityTrailer::Raw(raw8.clone()));
+        assert_eq!(
+            EntityTrailer::from_bytes(&raw8),
+            EntityTrailer::Raw(raw8.clone())
+        );
         assert_eq!(EntityTrailer::from_bytes(&raw8).to_bytes(), raw8);
 
         // Raw fallback: negative stack count
@@ -1811,7 +1815,10 @@ mod tests {
         raw_neg.extend_from_slice(&10.0f32.to_le_bytes());
         raw_neg.extend_from_slice(&1.0f32.to_le_bytes());
         raw_neg.extend_from_slice(&(-1i32).to_le_bytes());
-        assert_eq!(EntityTrailer::from_bytes(&raw_neg), EntityTrailer::Raw(raw_neg.clone()));
+        assert_eq!(
+            EntityTrailer::from_bytes(&raw_neg),
+            EntityTrailer::Raw(raw_neg.clone())
+        );
         assert_eq!(EntityTrailer::from_bytes(&raw_neg).to_bytes(), raw_neg);
 
         // Raw fallback: stack count out of bounds
@@ -1819,7 +1826,10 @@ mod tests {
         raw_oob.extend_from_slice(&10.0f32.to_le_bytes());
         raw_oob.extend_from_slice(&1.0f32.to_le_bytes());
         raw_oob.extend_from_slice(&5i32.to_le_bytes());
-        assert_eq!(EntityTrailer::from_bytes(&raw_oob), EntityTrailer::Raw(raw_oob.clone()));
+        assert_eq!(
+            EntityTrailer::from_bytes(&raw_oob),
+            EntityTrailer::Raw(raw_oob.clone())
+        );
         assert_eq!(EntityTrailer::from_bytes(&raw_oob).to_bytes(), raw_oob);
 
         // Raw fallback: stack count > 1024
@@ -1827,7 +1837,10 @@ mod tests {
         raw_huge.extend_from_slice(&10.0f32.to_le_bytes());
         raw_huge.extend_from_slice(&1.0f32.to_le_bytes());
         raw_huge.extend_from_slice(&1025i32.to_le_bytes());
-        assert_eq!(EntityTrailer::from_bytes(&raw_huge), EntityTrailer::Raw(raw_huge.clone()));
+        assert_eq!(
+            EntityTrailer::from_bytes(&raw_huge),
+            EntityTrailer::Raw(raw_huge.clone())
+        );
         assert_eq!(EntityTrailer::from_bytes(&raw_huge).to_bytes(), raw_huge);
     }
 }
