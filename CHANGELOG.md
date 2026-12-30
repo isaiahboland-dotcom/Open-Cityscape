@@ -4,22 +4,27 @@ All notable changes to OpenCityscape are documented in this file.
 
 ## [0.3.0]
 
-Consolidated release covering `.wld` editing tooling, structural world parsing, the textured Studio viewport, and the first playable runtime.
+Consolidated release covering `.wld` editing tooling, structural world parsing, the textured Studio viewport and non-CLI workflows, and the playable `opencityscape-engine` vertical slice.
 
 ### Added
 - **`.wld` round-trip and patching**: lossless byte-exact encoder (`wld_encode.rs`), JSON v1 export/patch (`wld_json.rs`), `se1-pack wld2json` / `json2wld`, and Studio **Export WLD JSON...** / **Apply WLD Patch...**.
 - **Structural brush/BSP parsing** (`wld_brush.rs`): `BR3D` v14 brushes, mips, sectors, vertices/planes/edges, `BPOs` v4 polygons and triangulation, `LSHM`/`SHAL` shadow maps, `BSP0` trees, and `PSLS` portal-sector links, with `se1-pack wld2obj` OBJ export.
 - **`ENT4` entity trailers and `CSoundObject`** decoding (`CLiveEntity`, `CRationalEntity`, verbatim tail tags, 80-byte sound parameter block).
-- **`opencityscape-studio`**: textured 3D `.wld` viewport with mip-0 brush textures, 3D entity picking, and inline world-metadata/entity/property editors with clone, delete, stage, and revert.
+- **`opencityscape-studio`**:
+  - Textured 3D `.wld` viewport with mip-0 brush textures, 3D entity picking, **Brush Textures** swapping, **Export Map OBJ...**, and inline world-metadata/entity/property editors with clone, delete, stage, and revert.
+  - **Play Map in Engine** direct launch, locating the sibling `opencityscape-engine` binary and automatically passing staged overrides via a temporary `--override-gro`.
+  - Raw asset **Export Raw...** / **Replace Raw File...**, **Mod** menu (**Add New Asset...**, **Import Override .gro...**, **Pack Folder into Override .gro...**), **Tools → Standalone Converter...**, remembered last game directory, and confirmation guards when switching away from a dirty `.wld`, reverting all staged overrides, or closing with unsaved edits.
 - **`opencityscape-engine`** (new crate): GPU-accelerated playable vertical slice.
-  - OpenGL renderer (`eframe`/`glow`) with a 24-bit depth buffer: textured `.wld` brush polygons with `mex_width`/`mex_height` UV tiling, directional + ambient lighting, and frustum-culled animated `.mdl` entities placed from `placement` + `ANGLE3D` rotation, playing their default `ADAT` sequence with GPU frame interpolation.
-  - First-person controls: mouse-look, `WASD`, `Shift` sprint, `Space` jump, `V`/`F1` toggle between Walk (collision + gravity) and Noclip.
-  - Capsule/triangle sliding collision with gravity, floor detection, and step-up; spawn at the `PlayerMarker` entity with sector-center fallback.
-  - HUD: FPS, map, player position, brush/entity/texture counts, models drawn, and movement mode.
-  - `--dry-run` headless load + walk simulation, and retail-map regression tests (skipped when assets are absent).
+  - OpenGL renderer (`eframe`/`glow`) with a 24-bit depth buffer: textured `.wld` brush polygons with `mex_width`/`mex_height` UV tiling, directional + ambient lighting, distance fog, `.wld` `background_color` clear, and frustum-culled animated `.mdl` entities playing their default `ADAT` sequence with GPU frame interpolation.
+  - First-person controls: mouse-look, `WASD`, `Shift` sprint, `Space` jump, `V`/`F1` toggle between Walk (collision + gravity) and Noclip, capsule/triangle sliding collision with floor detection and step-up, and spawn at `PlayerMarker` with sector-center fallback.
+  - First-person weapon viewmodels (pistol, shotgun, assault rifle, sniper) with depth-cleared rendering, `1`–`4`/scroll switching, fire-rate cooldown, and ray-vs-AABB hitscan combat.
+  - Deterministic dinosaur AI state machine (`Idle`/`Patrol`, `Chase`, `Attack`, `Pain`, `Dead`) using `ENT4` health, grounded collision, player damage, and `R` respawn.
+  - Combat HUD: FPS, map, player position, brush/entity/texture counts, models drawn, movement mode, crosshair hit flash, player HP, active weapon, alive/killed counter, and damage/death overlays.
+  - Double-click interactive launcher (when `--data`/`--map` are omitted) with folder/map/override-`.gro` pickers, repeatable `--override-gro` support, `--dry-run` headless walk simulation, and retail-map regression tests (skipped when assets are absent).
 
 ### Changed
-- All workspace crates are versioned `0.3.0`.
+- All workspace crates (`se1-import`, `opencityscape-studio`, `opencityscape-engine`, `gro-inspector`) are versioned `0.3.0`.
+- Release workflow builds and packages all three binaries (`opencityscape-studio`, `opencityscape-engine`, and `se1-pack`) together in the same directory inside both Linux `.tar.gz` and Windows `.zip` archives with updated `SHA256SUMS.txt`.
 
 ## [0.2.0]
 

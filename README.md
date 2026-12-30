@@ -4,11 +4,11 @@ Independent Rust tooling and modding suite for *Carnivores: Cityscape* (Serious 
 
 ## Workspace Layout
 
-- `crates/se1-import` — Independent Rust decoders/encoders for `.tex` (v3/v4), `.mdl` (V007–V010), `.wld` (Build 10000; including lossless round-trip encoder `wld_encode.rs` and JSON v1 exporter/patcher `wld_json.rs`), and non-destructive `.gro` override archive packing, plus CLI tools:
+- `crates/se1-import` — Independent Rust decoders/encoders for `.tex` (v3/v4), `.mdl` (V007–V010), `.wld` (Build 10000; including structural brush/BSP parsing `wld_brush.rs`, `ENT4`/`CSoundObject` decoding, lossless round-trip encoder `wld_encode.rs`, and JSON v1 exporter/patcher `wld_json.rs`), and non-destructive `.gro` override archive packing, plus CLI tools:
   - `se1-validate` — validates `.tex`, `.mdl`, and `.wld` assets to EOF.
-  - `se1-pack` — converts PNG→`.tex`, OBJ and animated bundles→V010 `.mdl` (`obj2mdl`, `mdl2anim`, `anim2mdl`), `.wld`↔JSON v1 patches (`wld2json`, `json2wld`), and packs override `.gro` archives.
-- `crates/opencityscape-studio` — Cross-platform `eframe`/`egui` GUI modding suite (including the interactive `.wld` editor in `wld_inspector.rs`) for browsing, previewing, round-tripping, and exporting non-destructive `.gro` override mods.
-- `crates/opencityscape-engine` — GPU-accelerated runtime vertical slice (`opencityscape-engine`): renders `.wld` worlds with textured brushes and animated `.mdl` entities, with first-person walk/noclip and collision.
+  - `se1-pack` — converts PNG→`.tex`, OBJ and animated bundles→V010 `.mdl` (`obj2mdl`, `mdl2anim`, `anim2mdl`), `.wld`↔JSON v1 patches (`wld2json`, `json2wld`), `.wld`→OBJ (`wld2obj`), and packs override `.gro` archives.
+- `crates/opencityscape-studio` — Cross-platform `eframe`/`egui` GUI modding suite (with textured 3D `.wld` viewport, 3D entity picking, brush texture swaps, raw asset editing, `.gro` import/pack, standalone converter, and direct Engine launch) for browsing, previewing, round-tripping, and exporting non-destructive `.gro` override mods.
+- `crates/opencityscape-engine` — GPU-accelerated runtime vertical slice (`opencityscape-engine`): renders `.wld` worlds with textured brushes and animated `.mdl` entities, with first-person walk/noclip and collision, combat/weapon viewmodels, dinosaur AI, and a double-click interactive launcher.
 - `tools/gro-inspector` — Utility for inspecting `.gro` archive contents.
 
 Specifications live under `docs/specs/` with GPL-2.0 provenance tracked in `docs/specs/PROVENANCE.md`.
@@ -38,18 +38,23 @@ cargo build --release -p opencityscape-studio -p opencityscape-engine -p se1-imp
 
 ## Running OpenCityscape Engine (v0.3.0 Vertical Slice)
 
+Double-click `opencityscape-engine` (or run it without `--data`/`--map`) to open an interactive launcher with folder, map, and override `.gro` pickers (it remembers the last game directory). You can also launch any map directly from Studio via **Play Map in Engine** (which automatically exports staged overrides to a temporary `.gro` passed via `--override-gro`).
+
+For CLI use:
+
 ```bash
 cargo run --release -p opencityscape-engine -- --data /path/to/CarnivoresCityscape --map DM_01_CS.wld
 cargo run --release -p opencityscape-engine -- --data /path/to/CarnivoresCityscape --map _2_CityScape.wld
+cargo run --release -p opencityscape-engine -- --data /path/to/CarnivoresCityscape --map _2_CityScape.wld --override-gro my_mod_override.gro
 ```
 
-`--map` accepts a file path or a map name resolved through the `.gro`/loose-file VFS. Add `--dry-run` to load the map and run a headless walk simulation without opening a window. Requires OpenGL 3.2+ (or GLES 3.0).
+`--map` accepts a file path or a map name resolved through the `.gro`/loose-file VFS. `--override-gro <mod.gro>` is repeatable and overrides directory `.gro` and loose files. Add `--dry-run` (with `--data` and `--map`) to load the map and run a headless walk simulation without opening a window. Requires OpenGL 3.2+ (or GLES 3.0).
 
-Controls: click to capture the mouse (`Esc` releases; without capture, click-drag looks around), `WASD`/arrows move, `Shift` sprint, `Space` jump, `V` or `F1` toggles Walk (collision + gravity) and Noclip (free-fly; `Ctrl` descends). The HUD shows FPS, map, position, loaded brush/entity/texture counts, and the movement mode. Spawn uses the map's `PlayerMarker` entity (falling back to the first sector center).
+Controls: click to capture the mouse (`Esc` releases; without capture, click-drag looks around), `WASD`/arrows move, `Shift` sprint, `Space` jump, `V` or `F1` toggles Walk (collision + gravity) and Noclip (free-fly; `Ctrl` descends), `Left-click` fires, `1`–`4` or scroll wheel switches weapons (pistol, shotgun, assault rifle, sniper), and `R` respawns. The HUD shows FPS, map, position, loaded brush/entity/texture counts, movement mode, crosshair hit flash, player HP, active weapon, alive/killed dinosaur counter, and damage/death overlays. Spawn uses the map's `PlayerMarker` entity (falling back to the first sector center).
 
 ## Running OpenCityscape Studio
 
-Launch and pick a *Carnivores: Cityscape* install directory from the top bar, or pass it directly via `--game-dir`:
+Launch and pick a *Carnivores: Cityscape* install directory from the top bar (the last opened directory is remembered automatically), or pass it directly via `--game-dir`:
 
 ```bash
 cargo run --release -p opencityscape-studio -- --game-dir /path/to/CarnivoresCityscape
@@ -61,8 +66,10 @@ cargo run --release -p opencityscape-studio -- --game-dir /path/to/CarnivoresCit
 2. Inspect assets:
    - **`.tex`**: mip0 RGBA preview over a checkerboard, metadata, **Export PNG**, and **Replace from PNG** (encodes v4 `.tex` and stages in memory).
    - **`.mdl`**: interactive orbit/zoom `egui::Painter` preview, animation sequence selector, **Play**/**Pause** playback, sequence/model frame scrubbing, metadata inspection, **Export OBJ...**, **Export Animated Bundle...**, **Replace from Static OBJ...**, and **Replace from Anim Manifest...** (encodes static or multi-frame animated V010 `.mdl` and stages in memory).
-   - **`.wld`**: interactive inspector/editor with **World Metadata** editing, searchable/filterable entity class list, entity placement and rotation (`H, P, B`) editing, typed property editing, **Clone Entity** / **Delete Entity**, **Stage Changes** (non-destructive VFS override staging), **Export WLD JSON...**, **Apply WLD Patch...**, and **Revert Override**.
-3. Click **Export Override .gro (N)...** in the top bar to write a non-destructive override `.gro` archive. Retail files are never modified on disk.
+   - **`.wld`**: textured 3D viewport with 3D entity picking and **Reset Camera**, **World Metadata** editing, **Brush Textures** swapping, searchable/filterable entity class list, entity placement and rotation (`H, P, B`) editing, typed property editing, **Clone Entity** / **Delete Entity**, **Stage Changes** (non-destructive VFS override staging), **Export WLD JSON...**, **Export Map OBJ...**, **Apply WLD Patch...**, **Play Map in Engine**, and **Revert Override**.
+   - **Raw assets**: **Export Raw...** and **Replace Raw File...** for arbitrary files in the VFS.
+3. Use the **Mod** menu to **Add New Asset...**, **Import Override .gro...** (reopen an existing mod `.gro` into staged overrides), or **Pack Folder into Override .gro...**, and use **Tools → Standalone Converter...** for GUI conversion workflows without the CLI.
+4. Click **Export Override .gro (N)...** in the top bar to write a non-destructive override `.gro` archive. Confirmation guards prompt before switching away from a dirty `.wld`, reverting all staged overrides, or closing Studio with unsaved edits. Retail files are never modified on disk.
 
 ## Batch Modding with `se1-pack`
 
@@ -86,6 +93,9 @@ se1-pack wld2json input.wld world.json
 
 # Apply a JSON v1 patch to a base .wld and write the modified .wld
 se1-pack json2wld base.wld patch.json output/Worlds/example.wld
+
+# Export .wld brush geometry to a Wavefront OBJ mesh
+se1-pack wld2obj input.wld output.obj
 
 # Pack a directory tree into a non-destructive override .gro archive
 se1-pack pack-gro output/ my_mod_override.gro [--store]
