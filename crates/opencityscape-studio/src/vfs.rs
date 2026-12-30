@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fs::{self, File};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -175,6 +175,97 @@ impl AssetIndex {
         }
     }
 
+    /// Normalizes a raw engine asset path and resolves it against staged overrides and indexed
+    /// entries (exact match first, then ASCII case-insensitive fallback).
+    pub fn resolve_asset_path(&self, raw_path: &str) -> Option<String> {
+        let trimmed = raw_path
+            .trim()
+            .trim_start_matches(['\\', '/'])
+            .trim_start_matches("./");
+        if trimmed.is_empty() {
+            return None;
+        }
+        let normalized = normalize_gro_path(trimmed).ok()?;
+        if self.staged.contains_key(&normalized) || self.entries.contains_key(&normalized) {
+            return Some(normalized);
+        }
+        if let Some(k) = self
+            .staged
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&normalized))
+        {
+            return Some(k.clone());
+        }
+        if let Some(k) = self
+            .entries
+            .keys()
+            .find(|k| k.eq_ignore_ascii_case(&normalized))
+        {
+            return Some(k.clone());
+        }
+        None
+    }
+
+    /// Reads multiple asset paths efficiently, preferring staged overrides over loose files and
+    /// grouping `.gro`-backed entries so each `ZipArchive` is opened at most once.
+    /// The returned map is keyed by the exact `raw_path` strings passed in.
+    pub fn read_assets_batch(&self, raw_paths: &[String]) -> HashMap<String, Vec<u8>> {
+        let mut out: HashMap<String, Vec<u8>> = HashMap::new();
+        let mut gro_groups: HashMap<PathBuf, Vec<(String, String)>> = HashMap::new();
+
+        for raw in raw_paths {
+            if out.contains_key(raw) {
+                continue;
+            }
+            let Some(resolved) = self.resolve_asset_path(raw) else {
+                continue;
+            };
+            if let Some(bytes) = self.staged.get(&resolved) {
+                out.insert(raw.clone(), bytes.clone());
+                continue;
+            }
+            let Some(entry) = self.entries.get(&resolved) else {
+                continue;
+            };
+            match &entry.source {
+                AssetSource::Loose(path) => {
+                    if let Ok(bytes) = fs::read(path) {
+                        out.insert(raw.clone(), bytes);
+                    }
+                }
+                AssetSource::Gro {
+                    archive_path,
+                    entry_name,
+                } => {
+                    gro_groups
+                        .entry(archive_path.clone())
+                        .or_default()
+                        .push((raw.clone(), entry_name.clone()));
+                }
+            }
+        }
+
+        for (archive_path, items) in gro_groups {
+            let Ok(file) = File::open(&archive_path) else {
+                continue;
+            };
+            let Ok(mut archive) = zip::ZipArchive::new(file) else {
+                continue;
+            };
+            for (raw_key, entry_name) in items {
+                let Ok(mut zip_entry) = archive.by_name(&entry_name) else {
+                    continue;
+                };
+                let mut buf = Vec::with_capacity(zip_entry.size() as usize);
+                if zip_entry.read_to_end(&mut buf).is_ok() {
+                    out.insert(raw_key, buf);
+                }
+            }
+        }
+
+        out
+    }
+
     pub fn stage_override(&mut self, rel_path: String, bytes: Vec<u8>) {
         self.staged.insert(rel_path, bytes);
     }
@@ -331,6 +422,25 @@ mod tests {
         let (mod_crate, staged) = idx.read_asset("Models/Crate.mdl").unwrap();
         assert!(staged);
         assert_eq!(mod_crate, b"mod_crate");
+
+        // Case-insensitive resolve and batch read across staged, loose, and .gro entries.
+        assert_eq!(
+            idx.resolve_asset_path(r"textures\wall.tex").as_deref(),
+            Some("Textures/Wall.tex")
+        );
+        assert_eq!(
+            idx.resolve_asset_path(r"MODELS\CRATE.MDL").as_deref(),
+            Some("Models/Crate.mdl")
+        );
+        assert!(idx.resolve_asset_path("Textures/Missing.tex").is_none());
+        let batch = idx.read_assets_batch(&[
+            r"textures\wall.tex".to_string(),
+            r"Models\Crate.mdl".to_string(),
+            "Textures/Missing.tex".to_string(),
+        ]);
+        assert_eq!(batch.len(), 2);
+        assert_eq!(batch[r"textures\wall.tex"], b"loose_wall");
+        assert_eq!(batch[r"Models\Crate.mdl"], b"mod_crate");
 
         // Export override .gro and verify contents.
         let out_gro = dir.join("out/my_mod.gro");

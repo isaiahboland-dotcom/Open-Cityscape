@@ -1,10 +1,94 @@
 //! Interactive 3D `.wld` brush geometry and entity marker viewport rendered via `egui::Painter`.
 
-use eframe::egui::{self, Color32, Key, Pos2, Rect, Sense, Shape, Stroke, Vec2};
-use se1_import::wld::{
-    brush_owners, rotate_normal, transform_point, triangulate_polygon, WldFile, BPOF_INVISIBLE,
-    BPOF_PORTAL, BSCF_INVISIBLE, ENF_DELETED,
+use std::collections::HashMap;
+
+use eframe::egui::{
+    self, Color32, ColorImage, Key, Pos2, Rect, Sense, Stroke, TextureFilter, TextureHandle,
+    TextureId, TextureOptions, TextureWrapMode, Vec2,
 };
+use se1_import::tex::TexFile;
+use se1_import::wld::{
+    brush_owners, compute_polygon_uv, rotate_normal, transform_point, triangulate_polygon, WldFile,
+    BPOF_INVISIBLE, BPOF_PORTAL, BSCF_INVISIBLE, ENF_DELETED,
+};
+
+use crate::vfs::AssetIndex;
+
+/// Shading mode for the `.wld` 3D map viewport.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WldShadingMode {
+    Textured,
+    FlatLit,
+    Wireframe,
+}
+
+/// Decoded and GPU-uploaded `.tex` entry cached for `.wld` brush rendering.
+pub struct CachedWldTexture {
+    pub handle: TextureHandle,
+    /// Scale applied to normalized SE1 brush UVs to convert into texture `[0, 1]` repeat space.
+    pub uv_scale: [f32; 2],
+}
+
+/// Per-world cache of decoded brush `.tex` handles indexed by `WldRenderMesh::texture_paths` slot.
+#[derive(Default)]
+pub struct WldTextureCache {
+    slots: Vec<Option<CachedWldTexture>>,
+    pub resolved_count: usize,
+    pub total_count: usize,
+}
+
+impl WldTextureCache {
+    /// Resolves, decodes, and uploads all requested brush `.tex` assets from the active VFS.
+    /// Missing, unparseable, or procedural textures gracefully remain `None` (flat-lit fallback).
+    pub fn load(ctx: &egui::Context, vfs: &AssetIndex, texture_paths: &[String]) -> Self {
+        let total_count = texture_paths.len();
+        if total_count == 0 {
+            return Self::default();
+        }
+        let batch = vfs.read_assets_batch(texture_paths);
+        let tex_opts = TextureOptions {
+            magnification: TextureFilter::Linear,
+            minification: TextureFilter::Linear,
+            wrap_mode: TextureWrapMode::Repeat,
+            ..Default::default()
+        };
+
+        let mut slots = Vec::with_capacity(total_count);
+        let mut resolved_count = 0usize;
+        for path in texture_paths {
+            let cached = batch.get(path).and_then(|bytes| {
+                let tex = TexFile::parse(bytes).ok()?;
+                let (w, h, pixels) = tex.decode_mip0_rgba(0).ok()??;
+                if w == 0 || h == 0 {
+                    return None;
+                }
+                let uv_scale = match tex.meta.as_ref() {
+                    Some(m) if m.mex_width > 0 && m.mex_height > 0 => {
+                        [1024.0 / (m.mex_width as f32), 1024.0 / (m.mex_height as f32)]
+                    }
+                    _ => [1.0, 1.0],
+                };
+                let image = ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &pixels);
+                let handle = ctx.load_texture(format!("wld_tex:{path}"), image, tex_opts);
+                Some(CachedWldTexture { handle, uv_scale })
+            });
+            if cached.is_some() {
+                resolved_count += 1;
+            }
+            slots.push(cached);
+        }
+
+        Self {
+            slots,
+            resolved_count,
+            total_count,
+        }
+    }
+
+    pub fn get(&self, slot: Option<u16>) -> Option<&CachedWldTexture> {
+        self.slots.get(slot? as usize).and_then(|opt| opt.as_ref())
+    }
+}
 
 /// Single triangle of solid `.wld` brush geometry pre-transformed into world space.
 #[derive(Debug, Clone, Copy)]
@@ -12,6 +96,8 @@ pub struct WldRenderTri {
     pub indices: [u32; 3],
     pub normal: [f32; 3],
     pub base_color: [u8; 3],
+    pub uvs: [[f32; 2]; 3],
+    pub tex_slot: Option<u16>,
 }
 
 /// Pre-extracted mip-0 brush mesh cached for responsive interactive viewport rendering.
@@ -19,6 +105,7 @@ pub struct WldRenderTri {
 pub struct WldRenderMesh {
     pub vertices: Vec<[f32; 3]>,
     pub triangles: Vec<WldRenderTri>,
+    pub texture_paths: Vec<String>,
     #[cfg_attr(not(test), allow(dead_code))]
     pub bounds_min: [f32; 3],
     #[cfg_attr(not(test), allow(dead_code))]
@@ -33,6 +120,8 @@ impl WldRenderMesh {
         let owners = brush_owners(wld);
         let mut vertices: Vec<[f32; 3]> = Vec::new();
         let mut triangles: Vec<WldRenderTri> = Vec::new();
+        let mut texture_paths: Vec<String> = Vec::new();
+        let mut tex_index: HashMap<String, u16> = HashMap::new();
 
         let mut min = [f32::INFINITY; 3];
         let mut max = [f32::NEG_INFINITY; 3];
@@ -66,14 +155,29 @@ impl WldRenderMesh {
                     if tris.is_empty() {
                         continue;
                     }
-                    let plane_normal = if poly.plane_index >= 0 {
-                        sec.planes
-                            .get(poly.plane_index as usize)
-                            .map(|pl| rotate_normal(&pl.normal, rot))
+                    let plane_opt = if poly.plane_index >= 0 {
+                        sec.planes.get(poly.plane_index as usize)
                     } else {
                         None
                     };
+                    let plane_normal = plane_opt.map(|pl| rotate_normal(&pl.normal, rot));
                     let surf_tint = surface_tint(sector_tint, poly.properties.surface_type);
+
+                    let tex_layer = &poly.textures[0];
+                    let tex_slot = if !tex_layer.texture_file.is_empty() {
+                        if let Some(&slot) = tex_index.get(&tex_layer.texture_file) {
+                            Some(slot)
+                        } else if texture_paths.len() < u16::MAX as usize {
+                            let slot = texture_paths.len() as u16;
+                            texture_paths.push(tex_layer.texture_file.clone());
+                            tex_index.insert(tex_layer.texture_file.clone(), slot);
+                            Some(slot)
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
 
                     for [a, b, c] in tris {
                         if a >= sec.vertices.len()
@@ -99,10 +203,21 @@ impl WldRenderMesh {
                             ];
                             rotate_normal(&n, rot)
                         });
+                        let uvs = if let Some(pl) = plane_opt {
+                            [
+                                compute_polygon_uv(&sec.vertices[a], pl, tex_layer),
+                                compute_polygon_uv(&sec.vertices[b], pl, tex_layer),
+                                compute_polygon_uv(&sec.vertices[c], pl, tex_layer),
+                            ]
+                        } else {
+                            [[0.0, 0.0]; 3]
+                        };
                         triangles.push(WldRenderTri {
                             indices: [base_v + a as u32, base_v + b as u32, base_v + c as u32],
                             normal,
                             base_color: surf_tint,
+                            uvs,
+                            tex_slot,
                         });
                     }
                 }
@@ -143,6 +258,7 @@ impl WldRenderMesh {
         Self {
             vertices,
             triangles,
+            texture_paths,
             bounds_min: min,
             bounds_max: max,
             center,
@@ -170,16 +286,36 @@ fn surface_tint(base: [u8; 3], surface_type: u8) -> [u8; 3] {
     [adj(base[0], s), adj(base[1], -s), adj(base[2], s / 2)]
 }
 
-/// Interactive orbit/fly camera and display toggles for the `.wld` 3D map viewport.
+#[derive(Debug, Clone)]
+struct DrawTri {
+    avg_z: f32,
+    pts: [Pos2; 3],
+    uvs: [[f32; 2]; 3],
+    color: Color32,
+    tex_id: TextureId,
+}
+
+#[derive(Debug, Clone)]
+struct ProjectedEntity {
+    pos: Pos2,
+    cam_z: f32,
+    entity_id: u32,
+    class_file: usize,
+}
+
+/// Interactive orbit/fly camera, display toggles, and reusable scratch buffers for the `.wld` 3D viewport.
 #[derive(Debug, Clone)]
 pub struct WldViewportState {
     pub target: [f32; 3],
     pub yaw: f32,
     pub pitch: f32,
     pub distance: f32,
-    pub shaded: bool,
-    pub wireframe: bool,
+    pub shading_mode: WldShadingMode,
     pub show_entities: bool,
+    cam_verts: Vec<[f32; 3]>,
+    proj_verts: Vec<Option<Pos2>>,
+    draw_tris: Vec<DrawTri>,
+    projected_entities: Vec<ProjectedEntity>,
 }
 
 impl WldViewportState {
@@ -189,9 +325,12 @@ impl WldViewportState {
             yaw: 0.75,
             pitch: 0.45,
             distance: (mesh.radius * 1.9).clamp(8.0, 2500.0),
-            shaded: true,
-            wireframe: false,
+            shading_mode: WldShadingMode::Textured,
             show_entities: true,
+            cam_verts: Vec::with_capacity(mesh.vertices.len()),
+            proj_verts: Vec::with_capacity(mesh.vertices.len()),
+            draw_tris: Vec::with_capacity(mesh.triangles.len()),
+            projected_entities: Vec::new(),
         }
     }
 
@@ -298,15 +437,43 @@ fn tri_bounds_outside(pts: [Pos2; 3], rect: Rect) -> bool {
     max_x < rect.min.x || min_x > rect.max.x || max_y < rect.min.y || min_y > rect.max.y
 }
 
+fn find_picked_entity(projected: &[ProjectedEntity], cursor: Pos2, radius: f32) -> Option<usize> {
+    let r2 = radius * radius;
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, ent) in projected.iter().enumerate() {
+        let dx = ent.pos.x - cursor.x;
+        let dy = ent.pos.y - cursor.y;
+        if dx * dx + dy * dy <= r2 {
+            match best {
+                None => best = Some((idx, ent.cam_z)),
+                Some((_, best_z)) if ent.cam_z < best_z => best = Some((idx, ent.cam_z)),
+                _ => {}
+            }
+        }
+    }
+    best.map(|(idx, _)| idx)
+}
+
+fn short_class_label(class_file: &str) -> &str {
+    class_file
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(class_file)
+        .strip_suffix(".ecl")
+        .unwrap_or_else(|| class_file.rsplit(['\\', '/']).next().unwrap_or(class_file))
+}
+
 /// Renders the interactive 3D `.wld` map preview and live entity markers onto an `egui::Painter`.
+/// Returns `Some(entity_id)` when the user clicks an entity marker in the viewport.
 pub fn draw_wld_viewport(
     ui: &mut egui::Ui,
     wld: &WldFile,
     mesh: &WldRenderMesh,
+    textures: &WldTextureCache,
     state: &mut WldViewportState,
     selected_entity_id: Option<u32>,
     show_deleted: bool,
-) {
+) -> Option<u32> {
     let desired = Vec2::new(ui.available_width().max(260.0), 300.0);
     let (rect, response) = ui.allocate_exact_size(desired, Sense::drag() | Sense::click());
 
@@ -363,18 +530,18 @@ pub fn draw_wld_viewport(
     let cam = camera_basis(state);
     let focal = rect.height().max(1.0) * 0.85;
 
-    let cam_verts: Vec<[f32; 3]> = mesh
-        .vertices
-        .iter()
-        .map(|v| world_to_camera(*v, &cam))
-        .collect();
-    let proj_verts: Vec<Option<Pos2>> = cam_verts
-        .iter()
-        .map(|c| project_cam_point(*c, rect, focal))
-        .collect();
+    state.cam_verts.clear();
+    state.proj_verts.clear();
+    for v in &mesh.vertices {
+        let c = world_to_camera(*v, &cam);
+        state.cam_verts.push(c);
+        state.proj_verts.push(project_cam_point(c, rect, focal));
+    }
 
     let light_dir = normalize3([0.45, 0.78, 0.42]);
-    let mut draw_tris: Vec<(f32, [Pos2; 3], Color32)> = Vec::new();
+    let is_wireframe = state.shading_mode == WldShadingMode::Wireframe;
+    let is_textured = state.shading_mode == WldShadingMode::Textured;
+    state.draw_tris.clear();
 
     for tri in &mesh.triangles {
         let (i0, i1, i2) = (
@@ -383,9 +550,9 @@ pub fn draw_wld_viewport(
             tri.indices[2] as usize,
         );
         let (Some(p0), Some(p1), Some(p2)) = (
-            proj_verts.get(i0).copied().flatten(),
-            proj_verts.get(i1).copied().flatten(),
-            proj_verts.get(i2).copied().flatten(),
+            state.proj_verts.get(i0).copied().flatten(),
+            state.proj_verts.get(i1).copied().flatten(),
+            state.proj_verts.get(i2).copied().flatten(),
         ) else {
             continue;
         };
@@ -396,48 +563,103 @@ pub fn draw_wld_viewport(
         if area2.abs() < 0.75 {
             continue;
         }
-        if state.shaded {
+        if !is_wireframe {
             // Backface cull relative to eye using world-space normal
             let to_eye = sub3(cam.eye, mesh.vertices[i0]);
             if dot3(tri.normal, to_eye) <= 0.0 {
                 continue;
             }
         }
-        let avg_z = (cam_verts[i0][2] + cam_verts[i1][2] + cam_verts[i2][2]) / 3.0;
+        let avg_z = (state.cam_verts[i0][2] + state.cam_verts[i1][2] + state.cam_verts[i2][2]) / 3.0;
         let lambert = dot3(tri.normal, light_dir).max(0.0);
-        let intensity = 0.28 + 0.72 * lambert;
-        let color = Color32::from_rgb(
-            (tri.base_color[0] as f32 * intensity).clamp(0.0, 255.0) as u8,
-            (tri.base_color[1] as f32 * intensity).clamp(0.0, 255.0) as u8,
-            (tri.base_color[2] as f32 * intensity).clamp(0.0, 255.0) as u8,
-        );
-        draw_tris.push((avg_z, [p0, p1, p2], color));
+
+        let (tex_id, uvs, color) = if is_textured {
+            if let Some(cached) = textures.get(tri.tex_slot) {
+                let lit = ((0.35 + 0.65 * lambert) * 255.0).clamp(0.0, 255.0) as u8;
+                let [sx, sy] = cached.uv_scale;
+                let scaled_uvs = [
+                    [tri.uvs[0][0] * sx, tri.uvs[0][1] * sy],
+                    [tri.uvs[1][0] * sx, tri.uvs[1][1] * sy],
+                    [tri.uvs[2][0] * sx, tri.uvs[2][1] * sy],
+                ];
+                (cached.handle.id(), scaled_uvs, Color32::from_rgb(lit, lit, lit))
+            } else {
+                let intensity = 0.28 + 0.72 * lambert;
+                let c = Color32::from_rgb(
+                    (tri.base_color[0] as f32 * intensity).clamp(0.0, 255.0) as u8,
+                    (tri.base_color[1] as f32 * intensity).clamp(0.0, 255.0) as u8,
+                    (tri.base_color[2] as f32 * intensity).clamp(0.0, 255.0) as u8,
+                );
+                (TextureId::default(), [[0.0, 0.0]; 3], c)
+            }
+        } else {
+            let intensity = 0.28 + 0.72 * lambert;
+            let c = Color32::from_rgb(
+                (tri.base_color[0] as f32 * intensity).clamp(0.0, 255.0) as u8,
+                (tri.base_color[1] as f32 * intensity).clamp(0.0, 255.0) as u8,
+                (tri.base_color[2] as f32 * intensity).clamp(0.0, 255.0) as u8,
+            );
+            (TextureId::default(), [[0.0, 0.0]; 3], c)
+        };
+
+        state.draw_tris.push(DrawTri {
+            avg_z,
+            pts: [p0, p1, p2],
+            uvs,
+            color,
+            tex_id,
+        });
     }
 
     // Painter's algorithm: farthest first.
-    draw_tris.sort_by(|a, b| b.0.total_cmp(&a.0));
+    state.draw_tris.sort_by(|a, b| b.avg_z.total_cmp(&a.avg_z));
 
-    let wire_stroke = Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(110, 205, 255, 165));
-    let edge_stroke = if state.wireframe {
-        wire_stroke
-    } else {
-        Stroke::NONE
-    };
-    for (_, pts, color) in &draw_tris {
-        if state.shaded {
-            painter.add(Shape::convex_polygon(pts.to_vec(), *color, edge_stroke));
-        } else if state.wireframe {
-            painter.line_segment([pts[0], pts[1]], wire_stroke);
-            painter.line_segment([pts[1], pts[2]], wire_stroke);
-            painter.line_segment([pts[2], pts[0]], wire_stroke);
+    if is_wireframe {
+        let wire_stroke = Stroke::new(0.9_f32, Color32::from_rgba_unmultiplied(110, 205, 255, 165));
+        for tri in &state.draw_tris {
+            painter.line_segment([tri.pts[0], tri.pts[1]], wire_stroke);
+            painter.line_segment([tri.pts[1], tri.pts[2]], wire_stroke);
+            painter.line_segment([tri.pts[2], tri.pts[0]], wire_stroke);
         }
+    } else if !state.draw_tris.is_empty() {
+        // Coalesce consecutive triangles sharing the same TextureId into batched egui::Mesh calls.
+        let mut batch_tex = state.draw_tris[0].tex_id;
+        let mut epaint_mesh = egui::Mesh::with_texture(batch_tex);
+        for tri in &state.draw_tris {
+            if tri.tex_id != batch_tex {
+                painter.add(egui::Shape::mesh(epaint_mesh));
+                batch_tex = tri.tex_id;
+                epaint_mesh = egui::Mesh::with_texture(batch_tex);
+            }
+            let base = epaint_mesh.vertices.len() as u32;
+            let white_uv = egui::epaint::WHITE_UV;
+            for k in 0..3 {
+                let uv = if batch_tex == TextureId::default() {
+                    white_uv
+                } else {
+                    egui::pos2(tri.uvs[k][0], tri.uvs[k][1])
+                };
+                epaint_mesh.vertices.push(egui::epaint::Vertex {
+                    pos: tri.pts[k],
+                    uv,
+                    color: tri.color,
+                });
+            }
+            epaint_mesh.indices.push(base);
+            epaint_mesh.indices.push(base + 1);
+            epaint_mesh.indices.push(base + 2);
+        }
+        painter.add(egui::Shape::mesh(epaint_mesh));
     }
 
     // Entity position markers (read live from wld.entities)
-    let mut drawn_entities = 0usize;
+    state.projected_entities.clear();
+    let mut picked_entity_id: Option<u32> = None;
+    let mut hovered_idx: Option<usize> = None;
+
     if state.show_entities {
         let mut selected_draw: Option<(Pos2, u32)> = None;
-        for ent in &wld.entities {
+        for (ent_idx, ent) in wld.entities.iter().enumerate() {
             let is_deleted = (ent.flags & ENF_DELETED) != 0;
             if is_deleted && !show_deleted {
                 continue;
@@ -449,7 +671,12 @@ pub fn draw_wld_viewport(
             if !rect.expand(8.0).contains(pos) {
                 continue;
             }
-            drawn_entities += 1;
+            state.projected_entities.push(ProjectedEntity {
+                pos,
+                cam_z: c[2],
+                entity_id: ent.entity_id,
+                class_file: ent_idx,
+            });
             if selected_entity_id == Some(ent.entity_id) {
                 selected_draw = Some((pos, ent.entity_id));
             } else {
@@ -461,6 +688,39 @@ pub fn draw_wld_viewport(
                 painter.circle_filled(pos, 2.5, col);
             }
         }
+
+        if response.hovered() {
+            if let Some(hover_pos) = response.hover_pos() {
+                hovered_idx = find_picked_entity(&state.projected_entities, hover_pos, 10.0);
+            }
+        }
+        if response.clicked_by(egui::PointerButton::Primary) {
+            if let Some(click_pos) = response.interact_pointer_pos() {
+                if let Some(hit) = find_picked_entity(&state.projected_entities, click_pos, 10.0) {
+                    picked_entity_id = Some(state.projected_entities[hit].entity_id);
+                }
+            }
+        }
+
+        if let Some(h_idx) = hovered_idx {
+            let h = &state.projected_entities[h_idx];
+            if selected_entity_id != Some(h.entity_id) {
+                painter.circle_stroke(
+                    h.pos,
+                    6.5,
+                    Stroke::new(1.5_f32, Color32::from_rgb(255, 235, 130)),
+                );
+            }
+            let cls = short_class_label(&wld.entities[h.class_file].class_file);
+            painter.text(
+                h.pos + Vec2::new(10.0, 2.0),
+                egui::Align2::LEFT_TOP,
+                format!("#{} {cls}", h.entity_id),
+                egui::FontId::monospace(11.0),
+                Color32::from_rgb(255, 235, 130),
+            );
+        }
+
         if let Some((pos, id)) = selected_draw {
             let hl = Color32::from_rgb(80, 245, 175);
             painter.circle_stroke(pos, 8.0, Stroke::new(2.0_f32, hl));
@@ -487,13 +747,17 @@ pub fn draw_wld_viewport(
         rect.left_top() + Vec2::new(8.0, 6.0),
         egui::Align2::LEFT_TOP,
         format!(
-            "LMB: orbit | RMB: pan | Scroll: zoom | WASD/QE: fly | Dbl-click: reset | tris: {} | entities: {}",
-            draw_tris.len(),
-            drawn_entities
+            "LMB: orbit/pick | RMB: pan | Scroll: zoom | WASD/QE: fly | Dbl-click: reset | tris: {} | tex: {}/{} | entities: {}",
+            state.draw_tris.len(),
+            textures.resolved_count,
+            textures.total_count,
+            state.projected_entities.len()
         ),
         egui::FontId::monospace(11.0),
         Color32::from_gray(180),
     );
+
+    picked_entity_id
 }
 
 #[cfg(test)]
@@ -512,9 +776,12 @@ mod tests {
             yaw: 0.4,
             pitch: 0.25,
             distance: 20.0,
-            shaded: true,
-            wireframe: false,
+            shading_mode: WldShadingMode::Textured,
             show_entities: true,
+            cam_verts: Vec::new(),
+            proj_verts: Vec::new(),
+            draw_tris: Vec::new(),
+            projected_entities: Vec::new(),
         };
         let cam = camera_basis(&state);
         let target_cam = world_to_camera(state.target, &cam);
@@ -645,6 +912,7 @@ mod tests {
                 properties: Vec::new(),
                 has_ligh: false,
                 light_layers: Vec::new(),
+                trailer: se1_import::wld::EntityTrailer::Empty,
                 trailer_bytes: Vec::new(),
                 trailer_bytes_skipped: 0,
             }],
@@ -659,5 +927,37 @@ mod tests {
         assert_eq!(mesh.triangles.len(), 1);
         assert!((mesh.bounds_min[0] - 10.0).abs() < 1e-4);
         assert!((mesh.bounds_max[0] - 12.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn find_picked_entity_prefers_closest_to_camera() {
+        let projected = vec![
+            ProjectedEntity {
+                pos: Pos2::new(100.0, 100.0),
+                cam_z: 50.0,
+                entity_id: 1,
+                class_file: 0,
+            },
+            ProjectedEntity {
+                pos: Pos2::new(102.0, 101.0),
+                cam_z: 18.0,
+                entity_id: 2,
+                class_file: 0,
+            },
+            ProjectedEntity {
+                pos: Pos2::new(200.0, 200.0),
+                cam_z: 5.0,
+                entity_id: 3,
+                class_file: 0,
+            },
+        ];
+        assert_eq!(
+            find_picked_entity(&projected, Pos2::new(101.0, 100.0), 10.0).map(|i| projected[i].entity_id),
+            Some(2)
+        );
+        assert_eq!(
+            find_picked_entity(&projected, Pos2::new(0.0, 0.0), 10.0),
+            None
+        );
     }
 }

@@ -1187,6 +1187,7 @@ mod tests {
                 properties: Vec::new(),
                 has_ligh: false,
                 light_layers: Vec::new(),
+                trailer: crate::wld::EntityTrailer::Empty,
                 trailer_bytes: Vec::new(),
                 trailer_bytes_skipped: 0,
             }],

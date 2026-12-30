@@ -138,6 +138,7 @@ pub struct EntityInstance {
     pub properties: Vec<EntityProperty>,
     pub has_ligh: bool,
     pub light_layers: Vec<[i32; 5]>,
+    pub trailer: EntityTrailer,
     pub trailer_bytes: Vec<u8>,
     pub trailer_bytes_skipped: usize,
 }
@@ -250,9 +251,185 @@ pub struct ModelObjectRef {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct SoundObjectParams {
+    pub dropped_out: i32,
+    pub flags: i32,
+    pub left_vol: f32,
+    pub right_vol: f32,
+    pub left_filter: i32,
+    pub right_filter: i32,
+    pub pitch_shift: f32,
+    pub phase_shift: f32,
+    pub delay: f32,
+    pub delayed: f32,
+    pub last_left_vol: f32,
+    pub last_right_vol: f32,
+    pub last_left_sample: i16,
+    pub last_right_sample: i16,
+    pub left_offset: f32,
+    pub right_offset: f32,
+    pub offset_delta: f32,
+    pub falloff: f32,
+    pub hotspot: f32,
+    pub max_vol: f32,
+    pub pitch: f32,
+}
+
+impl SoundObjectParams {
+    pub fn from_bytes(bytes: &[u8; 80]) -> Self {
+        let i32_at = |off: usize| i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        let i16_at = |off: usize| i16::from_le_bytes(bytes[off..off + 2].try_into().unwrap());
+        let f32_at = |off: usize| f32::from_le_bytes(bytes[off..off + 4].try_into().unwrap());
+        Self {
+            dropped_out: i32_at(0),
+            flags: i32_at(4),
+            left_vol: f32_at(8),
+            right_vol: f32_at(12),
+            left_filter: i32_at(16),
+            right_filter: i32_at(20),
+            pitch_shift: f32_at(24),
+            phase_shift: f32_at(28),
+            delay: f32_at(32),
+            delayed: f32_at(36),
+            last_left_vol: f32_at(40),
+            last_right_vol: f32_at(44),
+            last_left_sample: i16_at(48),
+            last_right_sample: i16_at(50),
+            left_offset: f32_at(52),
+            right_offset: f32_at(56),
+            offset_delta: f32_at(60),
+            falloff: f32_at(64),
+            hotspot: f32_at(68),
+            max_vol: f32_at(72),
+            pitch: f32_at(76),
+        }
+    }
+
+    pub fn to_bytes(&self) -> [u8; 80] {
+        let mut out = [0u8; 80];
+        out[0..4].copy_from_slice(&self.dropped_out.to_le_bytes());
+        out[4..8].copy_from_slice(&self.flags.to_le_bytes());
+        out[8..12].copy_from_slice(&self.left_vol.to_le_bytes());
+        out[12..16].copy_from_slice(&self.right_vol.to_le_bytes());
+        out[16..20].copy_from_slice(&self.left_filter.to_le_bytes());
+        out[20..24].copy_from_slice(&self.right_filter.to_le_bytes());
+        out[24..28].copy_from_slice(&self.pitch_shift.to_le_bytes());
+        out[28..32].copy_from_slice(&self.phase_shift.to_le_bytes());
+        out[32..36].copy_from_slice(&self.delay.to_le_bytes());
+        out[36..40].copy_from_slice(&self.delayed.to_le_bytes());
+        out[40..44].copy_from_slice(&self.last_left_vol.to_le_bytes());
+        out[44..48].copy_from_slice(&self.last_right_vol.to_le_bytes());
+        out[48..50].copy_from_slice(&self.last_left_sample.to_le_bytes());
+        out[50..52].copy_from_slice(&self.last_right_sample.to_le_bytes());
+        out[52..56].copy_from_slice(&self.left_offset.to_le_bytes());
+        out[56..60].copy_from_slice(&self.right_offset.to_le_bytes());
+        out[60..64].copy_from_slice(&self.offset_delta.to_le_bytes());
+        out[64..68].copy_from_slice(&self.falloff.to_le_bytes());
+        out[68..72].copy_from_slice(&self.hotspot.to_le_bytes());
+        out[72..76].copy_from_slice(&self.max_vol.to_le_bytes());
+        out[76..80].copy_from_slice(&self.pitch.to_le_bytes());
+        out
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct SoundObjectRef {
     pub sound_file: String,
-    pub raw_params: [u8; 80],
+    pub params: SoundObjectParams,
+}
+
+impl SoundObjectRef {
+    pub fn raw_params(&self) -> [u8; 80] {
+        self.params.to_bytes()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct RationalTrailer {
+    pub timer: f32,
+    pub state_stack: Vec<i32>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum EntityTrailer {
+    Empty,
+    Live {
+        health: f32,
+        rational: Option<RationalTrailer>,
+        extra_bytes: Vec<u8>,
+    },
+    Raw(Vec<u8>),
+}
+
+impl EntityTrailer {
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        if bytes.is_empty() {
+            return Self::Empty;
+        }
+        if bytes.len() == 4 {
+            let health = f32::from_le_bytes(bytes[0..4].try_into().unwrap());
+            return Self::Live {
+                health,
+                rational: None,
+                extra_bytes: Vec::new(),
+            };
+        }
+        if bytes.len() >= 12 {
+            let health = f32::from_le_bytes(bytes[0..4].try_into().unwrap());
+            let timer = f32::from_le_bytes(bytes[4..8].try_into().unwrap());
+            let sc = i32::from_le_bytes(bytes[8..12].try_into().unwrap());
+            if (0..=1024).contains(&sc) {
+                let rat_end = 12 + (sc as usize) * 4;
+                if rat_end <= bytes.len() {
+                    let mut state_stack = Vec::with_capacity(sc as usize);
+                    for i in 0..sc as usize {
+                        let off = 12 + i * 4;
+                        state_stack.push(i32::from_le_bytes(bytes[off..off + 4].try_into().unwrap()));
+                    }
+                    let extra_bytes = bytes[rat_end..].to_vec();
+                    return Self::Live {
+                        health,
+                        rational: Some(RationalTrailer { timer, state_stack }),
+                        extra_bytes,
+                    };
+                }
+            }
+        }
+        Self::Raw(bytes.to_vec())
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        match self {
+            Self::Empty => Vec::new(),
+            Self::Live {
+                health,
+                rational: None,
+                extra_bytes,
+            } => {
+                let mut out = Vec::with_capacity(4 + extra_bytes.len());
+                out.extend_from_slice(&health.to_le_bytes());
+                out.extend_from_slice(extra_bytes);
+                out
+            }
+            Self::Live {
+                health,
+                rational: Some(rat),
+                extra_bytes,
+            } => {
+                let mut out =
+                    Vec::with_capacity(12 + rat.state_stack.len() * 4 + extra_bytes.len());
+                out.extend_from_slice(&health.to_le_bytes());
+                out.extend_from_slice(&rat.timer.to_le_bytes());
+                out.extend_from_slice(&(rat.state_stack.len() as i32).to_le_bytes());
+                for &state in &rat.state_stack {
+                    out.extend_from_slice(&state.to_le_bytes());
+                }
+                out.extend_from_slice(extra_bytes);
+                out
+            }
+            Self::Raw(bytes) => bytes.clone(),
+        }
+    }
 }
 
 /// Filename dictionary scope (`DPOS` / `DICT ... DEND`).
@@ -636,7 +813,7 @@ fn read_sound_object(r: &mut Reader<'_>, dict: &DictScope) -> Result<SoundObject
     let raw_params = r.read_array::<80>()?;
     Ok(SoundObjectRef {
         sound_file,
-        raw_params,
+        params: SoundObjectParams::from_bytes(&raw_params),
     })
 }
 
@@ -995,6 +1172,7 @@ impl WldFile {
             }
             let trailer_bytes_skipped = body_end - r.pos();
             let trailer_bytes = r.read_bytes(trailer_bytes_skipped)?.to_vec();
+            let trailer = EntityTrailer::from_bytes(&trailer_bytes);
 
             entities.push(EntityInstance {
                 entity_id,
@@ -1013,6 +1191,7 @@ impl WldFile {
                 properties,
                 has_ligh,
                 light_layers,
+                trailer,
                 trailer_bytes,
                 trailer_bytes_skipped,
             });
@@ -1531,5 +1710,124 @@ mod tests {
         neg.extend_from_slice(b"WLIF");
         neg.extend_from_slice(&(-1i32).to_le_bytes());
         assert!(WldFile::parse(&neg).is_err());
+    }
+
+    #[test]
+    fn sound_object_params_roundtrip() {
+        let params = SoundObjectParams {
+            dropped_out: 1,
+            flags: 0x0000_0005,
+            left_vol: 0.75,
+            right_vol: 0.5,
+            left_filter: 16384,
+            right_filter: 32767,
+            pitch_shift: 1.1,
+            phase_shift: -0.25,
+            delay: 0.05,
+            delayed: 0.01,
+            last_left_vol: 0.7,
+            last_right_vol: 0.45,
+            last_left_sample: -1234,
+            last_right_sample: 5678,
+            left_offset: 12.5,
+            right_offset: 13.0,
+            offset_delta: 0.25,
+            falloff: 120.0,
+            hotspot: 15.0,
+            max_vol: 2.0,
+            pitch: 1.25,
+        };
+        let bytes = params.to_bytes();
+        let decoded = SoundObjectParams::from_bytes(&bytes);
+        assert_eq!(decoded, params);
+        assert_eq!(decoded.to_bytes(), bytes);
+    }
+
+    #[test]
+    fn entity_trailer_roundtrip_variants() {
+        // Empty
+        let empty = EntityTrailer::from_bytes(&[]);
+        assert_eq!(empty, EntityTrailer::Empty);
+        assert!(empty.to_bytes().is_empty());
+
+        // len == 4 (Live without rational)
+        let bytes4 = 100.5f32.to_le_bytes();
+        let live4 = EntityTrailer::from_bytes(&bytes4);
+        assert_eq!(
+            live4,
+            EntityTrailer::Live {
+                health: 100.5,
+                rational: None,
+                extra_bytes: Vec::new(),
+            }
+        );
+        assert_eq!(live4.to_bytes(), bytes4.to_vec());
+
+        // Live with RationalTrailer and no extra bytes
+        let mut rat_bytes = Vec::new();
+        rat_bytes.extend_from_slice(&75.0f32.to_le_bytes());
+        rat_bytes.extend_from_slice(&12.25f32.to_le_bytes());
+        rat_bytes.extend_from_slice(&2i32.to_le_bytes());
+        rat_bytes.extend_from_slice(&0x0102_0304i32.to_le_bytes());
+        rat_bytes.extend_from_slice(&(-5i32).to_le_bytes());
+        let live_rat = EntityTrailer::from_bytes(&rat_bytes);
+        assert_eq!(
+            live_rat,
+            EntityTrailer::Live {
+                health: 75.0,
+                rational: Some(RationalTrailer {
+                    timer: 12.25,
+                    state_stack: vec![0x0102_0304, -5],
+                }),
+                extra_bytes: Vec::new(),
+            }
+        );
+        assert_eq!(live_rat.to_bytes(), rat_bytes);
+
+        // Live with RationalTrailer and extra_bytes
+        let mut rat_extra = rat_bytes.clone();
+        rat_extra.extend_from_slice(&[0xDE, 0xAD, 0xBE, 0xEF, 0x42]);
+        let live_extra = EntityTrailer::from_bytes(&rat_extra);
+        assert_eq!(
+            live_extra,
+            EntityTrailer::Live {
+                health: 75.0,
+                rational: Some(RationalTrailer {
+                    timer: 12.25,
+                    state_stack: vec![0x0102_0304, -5],
+                }),
+                extra_bytes: vec![0xDE, 0xAD, 0xBE, 0xEF, 0x42],
+            }
+        );
+        assert_eq!(live_extra.to_bytes(), rat_extra);
+
+        // Raw fallback: len == 8
+        let raw8 = vec![1, 2, 3, 4, 5, 6, 7, 8];
+        assert_eq!(EntityTrailer::from_bytes(&raw8), EntityTrailer::Raw(raw8.clone()));
+        assert_eq!(EntityTrailer::from_bytes(&raw8).to_bytes(), raw8);
+
+        // Raw fallback: negative stack count
+        let mut raw_neg = Vec::new();
+        raw_neg.extend_from_slice(&10.0f32.to_le_bytes());
+        raw_neg.extend_from_slice(&1.0f32.to_le_bytes());
+        raw_neg.extend_from_slice(&(-1i32).to_le_bytes());
+        assert_eq!(EntityTrailer::from_bytes(&raw_neg), EntityTrailer::Raw(raw_neg.clone()));
+        assert_eq!(EntityTrailer::from_bytes(&raw_neg).to_bytes(), raw_neg);
+
+        // Raw fallback: stack count out of bounds
+        let mut raw_oob = Vec::new();
+        raw_oob.extend_from_slice(&10.0f32.to_le_bytes());
+        raw_oob.extend_from_slice(&1.0f32.to_le_bytes());
+        raw_oob.extend_from_slice(&5i32.to_le_bytes());
+        assert_eq!(EntityTrailer::from_bytes(&raw_oob), EntityTrailer::Raw(raw_oob.clone()));
+        assert_eq!(EntityTrailer::from_bytes(&raw_oob).to_bytes(), raw_oob);
+
+        // Raw fallback: stack count > 1024
+        let mut raw_huge = Vec::new();
+        raw_huge.extend_from_slice(&10.0f32.to_le_bytes());
+        raw_huge.extend_from_slice(&1.0f32.to_le_bytes());
+        raw_huge.extend_from_slice(&1025i32.to_le_bytes());
+        assert_eq!(EntityTrailer::from_bytes(&raw_huge), EntityTrailer::Raw(raw_huge.clone()));
+        assert_eq!(EntityTrailer::from_bytes(&raw_huge).to_bytes(), raw_huge);
     }
 }

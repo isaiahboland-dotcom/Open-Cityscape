@@ -69,6 +69,7 @@ All files below were inspected exclusively to author [TEX-FORMAT.md](./TEX-FORMA
 
 - **Build 10000.3 `.wld` audit and lossless round-trip sections** ([WLD-FORMAT.md](./WLD-FORMAT.md) §8.4, §10, §11): derived solely from the independent `crates/se1-import` parser and empirical inspection of the 15 vanilla `.wld` files (10 deathmatch and 5 campaign maps). No additional upstream GPL-2.0 files were consulted for these additions, and no retail assets are reproduced in the specification.
 - **v0.4.0 empirical `BRAR ... EOAR` brush/sector/BSP audit** ([WLD-FORMAT.md](./WLD-FORMAT.md) §10.1, §11): verified `BR3D` v14, `BRMP`, `BSC ` v3, `VTXs`, `PLNs`, `EDGs`, `BPOs` v4, `LSHM`/`SHAL` v1, `BSP0`/`BSPE` v1, and `PSLS`/`PSLE` v1 across all 15 vanilla `.wld` maps in `source/installed/` with zero upstream GPL-2.0 source consulted.
+- **v0.5.0 empirical `ENT4` trailer and `CSoundObject` audit** ([WLD-FORMAT.md](./WLD-FORMAT.md) §10.2, §11): verified `CLiveEntity` (`f32 health`), `CRationalEntity` (`f32 timer`, `i32 state_count`, `i32[state_count]`), verbatim tail tags (`MENT`, `AINV`, `AISO`), and all 21 fields of the 80-byte `CSoundObject` parameter block across 30,720 entities (10,221 non-empty trailers) and 7,714 sound objects in the 15 vanilla `.wld` maps with zero upstream GPL-2.0 source consulted.
 
 ## License Compliance Summary
 

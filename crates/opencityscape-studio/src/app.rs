@@ -86,7 +86,7 @@ impl StudioApp {
         match self.vfs.read_asset(&rel_path) {
             Ok((bytes, is_staged)) => {
                 let kind = AssetKind::from_path(&rel_path);
-                let loaded = load_asset(ctx, &rel_path, kind, &bytes);
+                let loaded = load_asset(ctx, &self.vfs, &rel_path, kind, &bytes);
                 let tag = if is_staged { " [staged]" } else { "" };
                 self.set_status(
                     format!("Loaded {rel_path}{tag} ({} bytes)", bytes.len()),

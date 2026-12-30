@@ -166,7 +166,7 @@ fn write_model_object(
 
 fn write_sound_object(w: &mut Writer, sound: &SoundObjectRef, dict: &mut DictBuilder) {
     dict.write_filename(w, &sound.sound_file);
-    w.write_bytes(&sound.raw_params);
+    w.write_bytes(&sound.params.to_bytes());
 }
 
 fn write_properties(
@@ -321,7 +321,7 @@ fn write_entity_body(w: &mut Writer, ent: &EntityInstance, dict: &mut DictBuilde
         }
     }
 
-    w.write_bytes(&ent.trailer_bytes);
+    w.write_bytes(&ent.trailer.to_bytes());
 
     let data_size = w.len() - body_start;
     w.patch_i32(data_size_patch, data_size as i32);

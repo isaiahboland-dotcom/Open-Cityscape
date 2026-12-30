@@ -713,5 +713,58 @@ To guarantee that edited `.wld` files remain valid for Build 10000.3 without reg
 - **Preserved verbatim inside structured records:** `SHAL`/`SHLA`/`SHLY` shadow layer bitmask byte arrays (`mask_data`), `BSP0` node records, and `PSLS` link tables (no BSP or shadowmap recomputation on write).
 - **Brush texture swapping:** Update both `brush_dict_entries` and matching polygon `textures[k].texture_file` references so `DictBuilder` preserves original brush dictionary indices and indices remain consistent on re-serialization.
 - **World state (`WSTA`) re-serialization:** Re-serialize `WSTA` in full with recalculated `DPOS`/`DICT`/`DEND` byte offsets, preserving the original state dictionary index ordering and appending new filenames only when introduced by edits.
-- **Opaque parameter and trailer preservation:** Preserve `CSoundObject` 80-byte parameter blocks and `ENT4` subclass trailers verbatim, recalculating `ENT4.data_size` on write.
-- **Deferred to future releases (v0.5+):** Full CSG/BSP authoring, shadowmap/lightmap baking, non-empty `TRAR` terrain archives, field-level decoding of `CSoundObject` 80-byte parameter blocks, and entity subclass trailer decoding.
+- **Opaque parameter and trailer preservation:** Preserve unrecognized subclass tail bytes after the decoded `CLiveEntity`/`CRationalEntity` prefix verbatim inside `extra_bytes` (or raw bytes if prefix validation fails), recalculating `ENT4.data_size` on write. All 21 fields of the `CSoundObject` 80-byte parameter block are decoded and re-encoded losslessly.
+- **Deferred to future releases:** Full CSG/BSP authoring, shadowmap/lightmap baking, non-empty `TRAR` terrain archives, and decoding of `MENT`/`AINV`/`AISO` subclass tail sub-chunks inside `ENT4` trailers.
+
+### 10.2 Empirical `ENT4` Trailer & `CSoundObject` Audit Summary
+
+Audited across all 15 vanilla Build 10000.3 `.wld` maps (30,720 total entities, 10,221 non-empty `ENT4` trailers, and 7,714 `CSoundObject` 80-byte parameter blocks):
+
+#### `ENT4` Subclass Trailers (10,221 non-empty records)
+
+100.0% of non-empty trailers match the `CLiveEntity` + `CRationalEntity` prefix with zero non-finite floats, zero negative zeros, and zero invalid `state_count` values:
+
+| Offset | Type | Field | Observed Values / Range |
+| --- | --- | --- | --- |
+| `0..4` | `f32` | `health` | `[-1.0, 20000.0]` (`-1.0..300.0` props, `-1.0..500.0` moving brushes, `500.0..20000.0` destroyable arch, `0.0..1000.0` soldiers) |
+| `4..8` | `f32` | `timer` | `[-1.0, 10.0]` (commonly `-1.0`, `0.05`, `0.10`, `0.50`, `10.0`) |
+| `8..12` | `i32` | `state_count` | `{0, 1, 2}` |
+| `12..12+4*N` | `i32[N]` | `state_stack` | State stack indices (`N = state_count`) |
+| `12+4*N..end` | `u8[]` | `extra_bytes` | Verbatim subclass tail (`0`, `16`, `24`, or `52` bytes) |
+
+Observed `extra_bytes` tail signatures (preserved verbatim for lossless round-trip):
+
+| Tail Length | Count | Leading Tag Sequence | Representative Entity Classes |
+| ---: | ---: | --- | --- |
+| `0` | 8,316 | *(none)* | Static/logic/holder/trigger/watcher/player helper classes |
+| `16` | 946 | `MENT` + 12 bytes | Movable/item/particle/destroyable brush classes |
+| `24` | 654 | `MENT` (16B) + `AINV` + 4B | Ambient animal, NPC, and dinosaur actor classes |
+| `52` | 305 | `MENT` (16B) + `AINV` (8B) + `AISO` + 24B | Soldier actor class |
+
+#### `CSoundObject` 80-Byte Parameter Blocks (7,714 records)
+
+100.0% of blocks decoded cleanly with zero non-finite floats and zero negative zeros:
+
+| Field | Offset | Type | Observed Range / Value |
+| --- | ---: | --- | --- |
+| `dropped_out` | `0..4` | `i32` | `0` (all 7,714) |
+| `flags` | `4..8` | `i32` | `0x00000000` (all 7,714) |
+| `left_vol` | `8..12` | `f32` | `1.0` |
+| `right_vol` | `12..16` | `f32` | `1.0` |
+| `left_filter` | `16..20` | `i32` | `32767` |
+| `right_filter` | `20..24` | `i32` | `32767` |
+| `pitch_shift` | `24..28` | `f32` | `1.0` |
+| `phase_shift` | `28..32` | `f32` | `0.0` |
+| `delay` | `32..36` | `f32` | `0.0` |
+| `delayed` | `36..40` | `f32` | `0.0` |
+| `last_left_vol` | `40..44` | `f32` | `1.0` |
+| `last_right_vol` | `44..48` | `f32` | `1.0` |
+| `last_left_sample` | `48..50` | `i16` | `0` |
+| `last_right_sample` | `50..52` | `i16` | `0` |
+| `left_offset` | `52..56` | `f32` | `0.0` |
+| `right_offset` | `56..60` | `f32` | `0.0` |
+| `offset_delta` | `60..64` | `f32` | `0.0` |
+| `falloff` | `64..68` | `f32` | `[0.0, 25.0]` |
+| `hotspot` | `68..72` | `f32` | `[0.0, 2.0]` |
+| `max_vol` | `72..76` | `f32` | `[0.0, 1.0]` |
+| `pitch` | `76..80` | `f32` | `1.0` |

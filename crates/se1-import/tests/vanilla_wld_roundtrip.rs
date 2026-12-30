@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use se1_import::wld::{
     angles_to_rotation_matrix, encode_wld, export_wld_to_json, patch_wld_bytes_from_json,
-    PropertyValue, WldFile, ENF_DELETED,
+    EntityTrailer, PropertyValue, WldFile, ENF_DELETED,
 };
 
 fn collect_wld_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -473,4 +473,222 @@ fn vanilla_wld_exact_roundtrip_and_json_patch() {
             failures.join("\n")
         );
     }
+}
+
+#[test]
+fn vanilla_wld_phase2_trailer_and_sound_json_patch() {
+    let dir = installed_dir();
+    if !dir.is_dir() {
+        eprintln!(
+            "skipping vanilla_wld_phase2_trailer_and_sound_json_patch: {} not found",
+            dir.display()
+        );
+        return;
+    }
+    let mut paths = Vec::new();
+    collect_wld_files(&dir, &mut paths);
+    paths.sort();
+
+    let mut tested_trailer = false;
+    let mut tested_trailer_extra = false;
+    let mut tested_sound = false;
+
+    for path in &paths {
+        let original = fs::read(path).expect("read .wld");
+        let wld =
+            WldFile::parse(&original).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+        let label = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+
+        // Find a live entity with RationalTrailer (prefer one with extra_bytes)
+        if !tested_trailer_extra {
+            let candidate = wld
+                .entities
+                .iter()
+                .find(|e| {
+                    (e.flags & ENF_DELETED) == 0
+                        && matches!(
+                            &e.trailer,
+                            EntityTrailer::Live {
+                                rational: Some(_),
+                                extra_bytes,
+                                ..
+                            } if !extra_bytes.is_empty()
+                        )
+                })
+                .or_else(|| {
+                    if tested_trailer {
+                        None
+                    } else {
+                        wld.entities.iter().find(|e| {
+                            (e.flags & ENF_DELETED) == 0
+                                && matches!(
+                                    &e.trailer,
+                                    EntityTrailer::Live {
+                                        rational: Some(_),
+                                        ..
+                                    }
+                                )
+                        })
+                    }
+                });
+
+            if let Some(ent) = candidate {
+                let EntityTrailer::Live {
+                    health,
+                    rational: Some(rat),
+                    extra_bytes,
+                } = &ent.trailer
+                else {
+                    unreachable!();
+                };
+                let new_health = health + 25.5;
+                let new_timer = rat.timer + 1.25;
+                let mut new_stack = rat.state_stack.clone();
+                new_stack.push(0x0001_0002);
+                let stack_json = format!(
+                    "[{}]",
+                    new_stack
+                        .iter()
+                        .map(|v| v.to_string())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                );
+                let patch = format!(
+                    r#"{{
+  "entities": [
+    {{
+      "entity_id": {id},
+      "trailer": {{
+        "health": {new_health},
+        "timer": {new_timer},
+        "state_stack": {stack_json}
+      }}
+    }}
+  ]
+}}"#,
+                    id = ent.entity_id
+                );
+                let (patched_bytes, sum) = patch_wld_bytes_from_json(&original, &patch)
+                    .unwrap_or_else(|e| panic!("trailer patch {label}: {e}"));
+                assert_eq!(sum.entities_modified, 1);
+                let reparsed = WldFile::parse(&patched_bytes)
+                    .unwrap_or_else(|e| panic!("reparse trailer {label}: {e}"));
+                let pent = reparsed
+                    .entities
+                    .iter()
+                    .find(|e| e.entity_id == ent.entity_id)
+                    .expect("patched trailer entity");
+                match &pent.trailer {
+                    EntityTrailer::Live {
+                        health: h2,
+                        rational: Some(rat2),
+                        extra_bytes: extra2,
+                    } => {
+                        assert!((h2 - new_health).abs() < 1e-4, "{label} health");
+                        assert!((rat2.timer - new_timer).abs() < 1e-4, "{label} timer");
+                        assert_eq!(rat2.state_stack, new_stack, "{label} state_stack");
+                        assert_eq!(extra2, extra_bytes, "{label} extra_bytes preserved");
+                    }
+                    other => panic!("{label}: unexpected trailer variant: {other:?}"),
+                }
+                eprintln!(
+                    "TRAILER PATCH OK: {label} entity_id={} extra_bytes={}",
+                    ent.entity_id,
+                    extra_bytes.len()
+                );
+                tested_trailer = true;
+                if !extra_bytes.is_empty() {
+                    tested_trailer_extra = true;
+                }
+            }
+        }
+
+        // Find a live entity with a SoundObject property
+        if !tested_sound {
+            if let Some((ent, prop, snd)) = wld.entities.iter().find_map(|e| {
+                if (e.flags & ENF_DELETED) != 0 {
+                    return None;
+                }
+                e.properties.iter().find_map(|p| match &p.value {
+                    PropertyValue::SoundObject(s) => Some((e, p, s)),
+                    _ => None,
+                })
+            }) {
+                let new_falloff = snd.params.falloff + 42.0;
+                let new_hotspot = snd.params.hotspot + 3.5;
+                let new_max_vol = 1.75f32;
+                let new_pitch = 1.125f32;
+                let new_flags: u32 = 0x0000_000B;
+                let patch = format!(
+                    r#"{{
+  "entities": [
+    {{
+      "entity_id": {id},
+      "properties": [
+        {{
+          "id": {pid},
+          "type": {ptype},
+          "value": {{
+            "params": {{
+              "falloff": {new_falloff},
+              "hotspot": {new_hotspot},
+              "max_vol": {new_max_vol},
+              "pitch": {new_pitch},
+              "flags": "0x{new_flags:08X}"
+            }}
+          }}
+        }}
+      ]
+    }}
+  ]
+}}"#,
+                    id = ent.entity_id,
+                    pid = prop.id,
+                    ptype = prop.prop_type,
+                );
+                let (patched_bytes, sum) = patch_wld_bytes_from_json(&original, &patch)
+                    .unwrap_or_else(|e| panic!("sound patch {label}: {e}"));
+                assert_eq!(sum.entities_modified, 1);
+                let reparsed = WldFile::parse(&patched_bytes)
+                    .unwrap_or_else(|e| panic!("reparse sound {label}: {e}"));
+                let pent = reparsed
+                    .entities
+                    .iter()
+                    .find(|e| e.entity_id == ent.entity_id)
+                    .expect("patched sound entity");
+                let pprop = pent
+                    .properties
+                    .iter()
+                    .find(|p| p.id == prop.id && p.prop_type == prop.prop_type)
+                    .expect("patched sound property");
+                match &pprop.value {
+                    PropertyValue::SoundObject(s2) => {
+                        assert_eq!(s2.sound_file, snd.sound_file, "{label} sound_file preserved");
+                        assert!((s2.params.falloff - new_falloff).abs() < 1e-4, "{label} falloff");
+                        assert!((s2.params.hotspot - new_hotspot).abs() < 1e-4, "{label} hotspot");
+                        assert!((s2.params.max_vol - new_max_vol).abs() < 1e-4, "{label} max_vol");
+                        assert!((s2.params.pitch - new_pitch).abs() < 1e-4, "{label} pitch");
+                        assert_eq!(s2.params.flags as u32, new_flags, "{label} flags");
+                        assert_eq!(
+                            s2.params.dropped_out, snd.params.dropped_out,
+                            "{label} untouched dropped_out"
+                        );
+                    }
+                    other => panic!("{label}: unexpected property variant: {other:?}"),
+                }
+                eprintln!(
+                    "SOUND PATCH OK: {label} entity_id={} prop_id={}",
+                    ent.entity_id, prop.id
+                );
+                tested_sound = true;
+            }
+        }
+
+        if tested_trailer && tested_trailer_extra && tested_sound {
+            break;
+        }
+    }
+
+    assert!(tested_trailer, "no vanilla entity with RationalTrailer found");
+    assert!(tested_sound, "no vanilla entity with SoundObject found");
 }

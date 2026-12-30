@@ -2,11 +2,15 @@ use std::collections::BTreeMap;
 
 use eframe::egui::{self, Color32};
 use se1_import::wld::{
-    angles_to_rotation_matrix, EntityInstance, PropertyValue, WldFile, WldStats, ENF_DELETED,
+    angles_to_rotation_matrix, EntityInstance, EntityTrailer, PropertyValue, WldFile, WldStats,
+    ENF_DELETED,
 };
 
 use crate::inspectors::InspectorAction;
-use crate::wld_viewport::{draw_wld_viewport, WldRenderMesh, WldViewportState};
+use crate::vfs::AssetIndex;
+use crate::wld_viewport::{
+    draw_wld_viewport, WldRenderMesh, WldShadingMode, WldTextureCache, WldViewportState,
+};
 
 /// Editable UI state for a loaded `.wld` world asset.
 pub struct WldInspectorState {
@@ -14,20 +18,23 @@ pub struct WldInspectorState {
     pub stats: WldStats,
     pub class_counts: Vec<(String, usize)>,
     pub render_mesh: WldRenderMesh,
+    pub textures: WldTextureCache,
     pub viewport: WldViewportState,
     pub entity_search: String,
     pub class_filter: Option<String>,
     pub selected_entity_id: Option<u32>,
+    pub scroll_to_selected: bool,
     pub bg_color_hex: String,
     pub show_deleted: bool,
     pub dirty: bool,
 }
 
 impl WldInspectorState {
-    pub fn new(wld: WldFile) -> Self {
+    pub fn new(ctx: &egui::Context, vfs: &AssetIndex, wld: WldFile) -> Self {
         let stats = wld.stats();
         let class_counts = compute_class_counts(&wld);
         let render_mesh = WldRenderMesh::from_wld(&wld);
+        let textures = WldTextureCache::load(ctx, vfs, &render_mesh.texture_paths);
         let viewport = WldViewportState::from_mesh(&render_mesh);
         let bg_color_hex = format!("0x{:08X}", wld.background_color);
         Self {
@@ -35,10 +42,12 @@ impl WldInspectorState {
             stats,
             class_counts,
             render_mesh,
+            textures,
             viewport,
             entity_search: String::new(),
             class_filter: None,
             selected_entity_id: None,
+            scroll_to_selected: false,
             bg_color_hex,
             show_deleted: false,
             dirty: false,
@@ -265,8 +274,22 @@ pub fn draw_wld_inspector(
         .default_open(true)
         .show(ui, |ui| {
             ui.horizontal_wrapped(|ui| {
-                ui.checkbox(&mut state.viewport.shaded, "Shaded");
-                ui.checkbox(&mut state.viewport.wireframe, "Wireframe");
+                ui.selectable_value(
+                    &mut state.viewport.shading_mode,
+                    WldShadingMode::Textured,
+                    "Textured",
+                );
+                ui.selectable_value(
+                    &mut state.viewport.shading_mode,
+                    WldShadingMode::FlatLit,
+                    "Flat-Lit",
+                );
+                ui.selectable_value(
+                    &mut state.viewport.shading_mode,
+                    WldShadingMode::Wireframe,
+                    "Wireframe",
+                );
+                ui.separator();
                 ui.checkbox(&mut state.viewport.show_entities, "Entity Markers");
                 if ui.button("Reset Camera").clicked() {
                     state.viewport.reset_camera(&state.render_mesh);
@@ -286,14 +309,35 @@ pub fn draw_wld_inspector(
                     }
                 }
             });
-            draw_wld_viewport(
+            if let Some(picked_id) = draw_wld_viewport(
                 ui,
                 &state.wld,
                 &state.render_mesh,
+                &state.textures,
                 &mut state.viewport,
                 state.selected_entity_id,
                 state.show_deleted,
-            );
+            ) {
+                state.selected_entity_id = Some(picked_id);
+                state.scroll_to_selected = true;
+                if let Some(ent) = state.wld.entities.iter().find(|e| e.entity_id == picked_id) {
+                    if let Some(cf) = &state.class_filter {
+                        if &ent.class_file != cf {
+                            state.class_filter = None;
+                        }
+                    }
+                    let q = state.entity_search.trim().to_ascii_lowercase();
+                    if !q.is_empty() {
+                        let disp = ent.display_name().unwrap_or("");
+                        let matches = picked_id.to_string().contains(&q)
+                            || ent.class_file.to_ascii_lowercase().contains(&q)
+                            || disp.to_ascii_lowercase().contains(&q);
+                        if !matches {
+                            state.entity_search.clear();
+                        }
+                    }
+                }
+            }
         });
 
     ui.separator();
@@ -399,7 +443,12 @@ pub fn draw_wld_inspector(
                             } else {
                                 egui::RichText::new(label).size(12.0)
                             };
-                            if ui.selectable_label(is_sel, text).clicked() {
+                            let resp = ui.selectable_label(is_sel, text);
+                            if is_sel && state.scroll_to_selected {
+                                resp.scroll_to_me(Some(egui::Align::Center));
+                                state.scroll_to_selected = false;
+                            }
+                            if resp.clicked() {
                                 state.selected_entity_id = Some(ent.entity_id);
                             }
                         }
@@ -553,6 +602,69 @@ fn draw_entity_editor(
             ui.end_row();
         });
 
+    // Subclass Trailer (ENT4) editor
+    match &mut ent.trailer {
+        EntityTrailer::Empty => {}
+        EntityTrailer::Live {
+            health,
+            rational,
+            extra_bytes,
+        } => {
+            ui.separator();
+            ui.strong("Subclass Trailer (ENT4)");
+            egui::Grid::new("wld_ent_trailer_grid")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("Health:");
+                    if ui.add(egui::DragValue::new(health).speed(1.0)).changed() {
+                        *modified = true;
+                    }
+                    ui.end_row();
+
+                    if let Some(rat) = rational.as_mut() {
+                        ui.label("Timer:");
+                        if ui
+                            .add(egui::DragValue::new(&mut rat.timer).speed(0.05))
+                            .changed()
+                        {
+                            *modified = true;
+                        }
+                        ui.end_row();
+
+                        ui.label("State Stack:");
+                        ui.horizontal_wrapped(|ui| {
+                            if rat.state_stack.is_empty() {
+                                ui.weak("(empty)");
+                            } else {
+                                for (i, st) in rat.state_stack.iter_mut().enumerate() {
+                                    ui.push_id(i, |ui| {
+                                        if ui.add(egui::DragValue::new(st)).changed() {
+                                            *modified = true;
+                                        }
+                                    });
+                                }
+                            }
+                        });
+                        ui.end_row();
+                    }
+
+                    if !extra_bytes.is_empty() {
+                        ui.label("Extra Tail:");
+                        ui.monospace(format!("{} bytes (preserved verbatim)", extra_bytes.len()));
+                        ui.end_row();
+                    }
+                });
+        }
+        EntityTrailer::Raw(raw) => {
+            ui.separator();
+            ui.weak(format!(
+                "Subclass Trailer (ENT4): {} raw bytes (preserved verbatim)",
+                raw.len()
+            ));
+        }
+    }
+
     ui.separator();
     ui.strong(format!("Properties ({})", ent.properties.len()));
 
@@ -682,8 +794,69 @@ fn draw_property_value(ui: &mut egui::Ui, val: &mut PropertyValue) -> bool {
             false
         }
         PropertyValue::SoundObject(s) => {
-            ui.monospace(format!("Sound: {}", s.sound_file));
-            false
+            let mut changed = false;
+            ui.vertical(|ui| {
+                changed |= ui
+                    .add(egui::TextEdit::singleline(&mut s.sound_file).desired_width(240.0))
+                    .changed();
+                let p = &mut s.params;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("falloff");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.falloff).speed(0.1))
+                        .changed();
+                    ui.label("hotspot");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.hotspot).speed(0.1))
+                        .changed();
+                    ui.label("max_vol");
+                    changed |= ui
+                        .add(
+                            egui::DragValue::new(&mut p.max_vol)
+                                .speed(0.01)
+                                .range(0.0..=1.0),
+                        )
+                        .changed();
+                    ui.label("pitch");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.pitch).speed(0.01))
+                        .changed();
+                });
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("flags");
+                    let mut hex = format!("0x{:08X}", p.flags as u32);
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut hex)
+                                .desired_width(92.0)
+                                .font(egui::TextStyle::Monospace),
+                        )
+                        .changed()
+                    {
+                        if let Some(parsed) = parse_hex_u32(&hex) {
+                            p.flags = parsed as i32;
+                            changed = true;
+                        }
+                    }
+                    ui.label("L");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.left_vol).speed(0.01))
+                        .changed();
+                    ui.label("R");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.right_vol).speed(0.01))
+                        .changed();
+                    ui.label("pshift");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.pitch_shift).speed(0.01))
+                        .changed();
+                    ui.label("delay");
+                    changed |= ui
+                        .add(egui::DragValue::new(&mut p.delay).speed(0.05))
+                        .changed();
+                });
+            });
+            changed
         }
         PropertyValue::FloatAABBox3D(b) => {
             ui.monospace(format!(

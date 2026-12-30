@@ -7,7 +7,7 @@ use se1_import::tex::TexFile;
 use se1_import::wld::WldFile;
 
 use crate::mdl_viewport::{draw_mdl_viewport, MdlViewportState};
-use crate::vfs::AssetKind;
+use crate::vfs::{AssetIndex, AssetKind};
 use crate::wld_inspector::{draw_wld_inspector, WldInspectorState};
 
 /// Parsed asset held for the currently selected virtual path.
@@ -48,6 +48,7 @@ pub enum InspectorAction {
 /// Parses raw asset bytes into a [`LoadedAsset`] for display.
 pub fn load_asset(
     ctx: &egui::Context,
+    vfs: &AssetIndex,
     rel_path: &str,
     kind: AssetKind,
     bytes: &[u8],
@@ -82,7 +83,7 @@ pub fn load_asset(
             Err(e) => LoadedAsset::Error(format!("MDL parse failed: {e}")),
         },
         AssetKind::Wld => match WldFile::parse(bytes) {
-            Ok(wld) => LoadedAsset::Wld(Box::new(WldInspectorState::new(wld))),
+            Ok(wld) => LoadedAsset::Wld(Box::new(WldInspectorState::new(ctx, vfs, wld))),
             Err(e) => LoadedAsset::Error(format!("WLD parse failed: {e}")),
         },
         AssetKind::Other => LoadedAsset::Other { size: bytes.len() },

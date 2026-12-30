@@ -2,12 +2,12 @@
 
 use crate::json_mini::{parse_json, to_json_pretty, JsonValue};
 use crate::wld::{
-    angles_to_rotation_matrix, EntityProperty, MissionMeta, PropertyValue, WldFile, ENF_DELETED,
-    EPT_ANGLE, EPT_ANGLE3D, EPT_ANIMATION, EPT_ANIMOBJECT, EPT_BOOL, EPT_COLOR, EPT_ENTITYPTR,
-    EPT_ENUM, EPT_FILENAME, EPT_FILENAMENODEP, EPT_FLAGS, EPT_FLOAT, EPT_FLOAT3D,
-    EPT_FLOATAABBOX3D, EPT_FLOATMATRIX3D, EPT_FLOATPLANE3D, EPT_FLOATQUAT3D, EPT_ILLUMINATIONTYPE,
-    EPT_INDEX, EPT_MODELOBJECT, EPT_PLACEMENT3D, EPT_RANGE, EPT_SOUNDOBJECT, EPT_STRING,
-    EPT_STRINGTRANS,
+    angles_to_rotation_matrix, EntityProperty, EntityTrailer, MissionMeta, PropertyValue,
+    SoundObjectParams, WldFile, ENF_DELETED, EPT_ANGLE, EPT_ANGLE3D, EPT_ANIMATION, EPT_ANIMOBJECT,
+    EPT_BOOL, EPT_COLOR, EPT_ENTITYPTR, EPT_ENUM, EPT_FILENAME, EPT_FILENAMENODEP, EPT_FLAGS,
+    EPT_FLOAT, EPT_FLOAT3D, EPT_FLOATAABBOX3D, EPT_FLOATMATRIX3D, EPT_FLOATPLANE3D,
+    EPT_FLOATQUAT3D, EPT_ILLUMINATIONTYPE, EPT_INDEX, EPT_MODELOBJECT, EPT_PLACEMENT3D, EPT_RANGE,
+    EPT_SOUNDOBJECT, EPT_STRING, EPT_STRINGTRANS,
 };
 use crate::wld_encode::encode_wld;
 use crate::{AaBBox3f, Error, Placement3D, Plane3f, Result};
@@ -171,13 +171,146 @@ fn prop_value_to_json(value: &PropertyValue) -> JsonValue {
                 JsonValue::Number(anim.current_anim as f64),
             ),
         ]),
-        PropertyValue::SoundObject(s) => JsonValue::Object(vec![(
-            "sound_file".into(),
-            JsonValue::Str(s.sound_file.clone()),
-        )]),
+        PropertyValue::SoundObject(s) => JsonValue::Object(vec![
+            ("sound_file".into(), JsonValue::Str(s.sound_file.clone())),
+            ("params".into(), sound_params_to_json(&s.params)),
+        ]),
         PropertyValue::FloatQuat3D(q) => f32_slice_to_json(q),
         PropertyValue::FloatMatrix3D(m) => f32_slice_to_json(m),
     }
+}
+
+fn sound_params_to_json(p: &SoundObjectParams) -> JsonValue {
+    JsonValue::Object(vec![
+        ("dropped_out".into(), JsonValue::Number(p.dropped_out as f64)),
+        ("flags".into(), JsonValue::Str(format_hex_u32(p.flags as u32))),
+        ("left_vol".into(), JsonValue::Number(p.left_vol as f64)),
+        ("right_vol".into(), JsonValue::Number(p.right_vol as f64)),
+        ("left_filter".into(), JsonValue::Number(p.left_filter as f64)),
+        ("right_filter".into(), JsonValue::Number(p.right_filter as f64)),
+        ("pitch_shift".into(), JsonValue::Number(p.pitch_shift as f64)),
+        ("phase_shift".into(), JsonValue::Number(p.phase_shift as f64)),
+        ("delay".into(), JsonValue::Number(p.delay as f64)),
+        ("delayed".into(), JsonValue::Number(p.delayed as f64)),
+        ("last_left_vol".into(), JsonValue::Number(p.last_left_vol as f64)),
+        ("last_right_vol".into(), JsonValue::Number(p.last_right_vol as f64)),
+        ("last_left_sample".into(), JsonValue::Number(p.last_left_sample as f64)),
+        ("last_right_sample".into(), JsonValue::Number(p.last_right_sample as f64)),
+        ("left_offset".into(), JsonValue::Number(p.left_offset as f64)),
+        ("right_offset".into(), JsonValue::Number(p.right_offset as f64)),
+        ("offset_delta".into(), JsonValue::Number(p.offset_delta as f64)),
+        ("falloff".into(), JsonValue::Number(p.falloff as f64)),
+        ("hotspot".into(), JsonValue::Number(p.hotspot as f64)),
+        ("max_vol".into(), JsonValue::Number(p.max_vol as f64)),
+        ("pitch".into(), JsonValue::Number(p.pitch as f64)),
+    ])
+}
+
+fn apply_sound_params_patch(p: &mut SoundObjectParams, val: &JsonValue, ctx: &str) -> Result<()> {
+    if val.as_object().is_none() {
+        return Err(Error::new(0, format!("{ctx}.params must be an object")));
+    }
+    let patch_f32 = |field: &mut f32, key: &str| -> Result<()> {
+        if let Some(v) = val.get(key) {
+            if !matches!(v, JsonValue::Null) {
+                *field = v
+                    .as_f64()
+                    .ok_or_else(|| Error::new(0, format!("expected number for {ctx}.params.{key}")))?
+                    as f32;
+            }
+        }
+        Ok(())
+    };
+    let patch_i32 = |field: &mut i32, key: &str| -> Result<()> {
+        if let Some(v) = val.get(key) {
+            *field = v
+                .as_i64()
+                .ok_or_else(|| Error::new(0, format!("expected integer for {ctx}.params.{key}")))?
+                as i32;
+        }
+        Ok(())
+    };
+    let patch_i16 = |field: &mut i16, key: &str| -> Result<()> {
+        if let Some(v) = val.get(key) {
+            *field = v
+                .as_i64()
+                .ok_or_else(|| Error::new(0, format!("expected integer for {ctx}.params.{key}")))?
+                as i16;
+        }
+        Ok(())
+    };
+    patch_i32(&mut p.dropped_out, "dropped_out")?;
+    if let Some(v) = val.get("flags") {
+        p.flags = parse_u32_hex_or_int(v, &format!("{ctx}.params.flags"))? as i32;
+    }
+    patch_f32(&mut p.left_vol, "left_vol")?;
+    patch_f32(&mut p.right_vol, "right_vol")?;
+    patch_i32(&mut p.left_filter, "left_filter")?;
+    patch_i32(&mut p.right_filter, "right_filter")?;
+    patch_f32(&mut p.pitch_shift, "pitch_shift")?;
+    patch_f32(&mut p.phase_shift, "phase_shift")?;
+    patch_f32(&mut p.delay, "delay")?;
+    patch_f32(&mut p.delayed, "delayed")?;
+    patch_f32(&mut p.last_left_vol, "last_left_vol")?;
+    patch_f32(&mut p.last_right_vol, "last_right_vol")?;
+    patch_i16(&mut p.last_left_sample, "last_left_sample")?;
+    patch_i16(&mut p.last_right_sample, "last_right_sample")?;
+    patch_f32(&mut p.left_offset, "left_offset")?;
+    patch_f32(&mut p.right_offset, "right_offset")?;
+    patch_f32(&mut p.offset_delta, "offset_delta")?;
+    patch_f32(&mut p.falloff, "falloff")?;
+    patch_f32(&mut p.hotspot, "hotspot")?;
+    patch_f32(&mut p.max_vol, "max_vol")?;
+    patch_f32(&mut p.pitch, "pitch")?;
+    Ok(())
+}
+
+fn apply_entity_trailer_patch(
+    trailer: &mut EntityTrailer,
+    val: &JsonValue,
+    ctx: &str,
+) -> Result<()> {
+    if val.as_object().is_none() {
+        return Err(Error::new(0, format!("{ctx}.trailer must be an object")));
+    }
+    if let EntityTrailer::Live {
+        health, rational, ..
+    } = trailer
+    {
+        if let Some(hv) = val.get("health") {
+            if !matches!(hv, JsonValue::Null) {
+                *health = hv
+                    .as_f64()
+                    .ok_or_else(|| Error::new(0, format!("expected number for {ctx}.trailer.health")))?
+                    as f32;
+            }
+        }
+        if let Some(rat) = rational.as_mut() {
+            if let Some(tv) = val.get("timer") {
+                if !matches!(tv, JsonValue::Null) {
+                    rat.timer = tv.as_f64().ok_or_else(|| {
+                        Error::new(0, format!("expected number for {ctx}.trailer.timer"))
+                    })? as f32;
+                }
+            }
+            if let Some(sv) = val.get("state_stack") {
+                let arr = sv.as_array().ok_or_else(|| {
+                    Error::new(0, format!("{ctx}.trailer.state_stack must be an array"))
+                })?;
+                let mut stack = Vec::with_capacity(arr.len());
+                for (i, item) in arr.iter().enumerate() {
+                    stack.push(item.as_i64().ok_or_else(|| {
+                        Error::new(
+                            0,
+                            format!("expected integer at {ctx}.trailer.state_stack[{i}]"),
+                        )
+                    })? as i32);
+                }
+                rat.state_stack = stack;
+            }
+        }
+    }
+    Ok(())
 }
 
 fn missions_to_json(missions: &[MissionMeta]) -> JsonValue {
@@ -322,7 +455,7 @@ pub fn export_wld_to_json(wld: &WldFile) -> String {
                         })
                         .collect(),
                 );
-                JsonValue::Object(vec![
+                let mut fields = vec![
                     ("entity_id".into(), JsonValue::Number(ent.entity_id as f64)),
                     ("class_file".into(), JsonValue::Str(ent.class_file.clone())),
                     ("name".into(), name_val),
@@ -345,8 +478,34 @@ pub fn export_wld_to_json(wld: &WldFile) -> String {
                         JsonValue::Number(ent.collision_flags as f64),
                     ),
                     ("parent".into(), parent_val),
-                    ("properties".into(), props),
-                ])
+                ];
+                if let EntityTrailer::Live {
+                    health,
+                    rational,
+                    extra_bytes,
+                } = &ent.trailer
+                {
+                    let mut tfields = vec![("health".into(), JsonValue::Number(*health as f64))];
+                    if let Some(rat) = rational {
+                        tfields.push(("timer".into(), JsonValue::Number(rat.timer as f64)));
+                        tfields.push((
+                            "state_stack".into(),
+                            JsonValue::Array(
+                                rat.state_stack
+                                    .iter()
+                                    .map(|&s| JsonValue::Number(s as f64))
+                                    .collect(),
+                            ),
+                        ));
+                    }
+                    tfields.push((
+                        "extra_bytes_len".into(),
+                        JsonValue::Number(extra_bytes.len() as f64),
+                    ));
+                    fields.push(("trailer".into(), JsonValue::Object(tfields)));
+                }
+                fields.push(("properties".into(), props));
+                JsonValue::Object(fields)
             })
             .collect(),
     );
@@ -503,6 +662,9 @@ fn apply_property_value_update(
         (EPT_SOUNDOBJECT, PropertyValue::SoundObject(s)) => {
             if let Some(sf) = val.get("sound_file").and_then(|v| v.as_str()) {
                 s.sound_file = sf.to_owned();
+            }
+            if let Some(params_val) = val.get("params") {
+                apply_sound_params_patch(&mut s.params, params_val, ctx)?;
             }
         }
         (EPT_STRINGTRANS, PropertyValue::StringTrans(s)) => {
@@ -853,6 +1015,9 @@ pub fn apply_wld_json_patch(wld: &mut WldFile, json_str: &str) -> Result<WldPatc
             if let Some(cf) = ev.get("collision_flags").and_then(|v| v.as_u64()) {
                 ent.collision_flags = cf as u32;
             }
+            if let Some(tv) = ev.get("trailer") {
+                apply_entity_trailer_patch(&mut ent.trailer, tv, &ctx)?;
+            }
             if let Some(pv) = ev.get("properties") {
                 let parr = pv
                     .as_array()
@@ -912,6 +1077,9 @@ pub fn apply_wld_json_patch(wld: &mut WldFile, json_str: &str) -> Result<WldPatc
             }
             if let Some(sf) = av.get("spawn_flags").and_then(|v| v.as_u64()) {
                 new_ent.spawn_flags = sf as u32;
+            }
+            if let Some(tv) = av.get("trailer") {
+                apply_entity_trailer_patch(&mut new_ent.trailer, tv, &ctx)?;
             }
             if let Some(pv) = av.get("properties") {
                 let parr = pv
@@ -1042,6 +1210,7 @@ mod tests {
             ],
             has_ligh: false,
             light_layers: Vec::new(),
+            trailer: EntityTrailer::Empty,
             trailer_bytes: Vec::new(),
             trailer_bytes_skipped: 0,
         };
