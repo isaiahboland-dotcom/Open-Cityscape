@@ -3,14 +3,15 @@
 use std::collections::HashMap;
 
 use crate::wld::{
-    encode_cp1252, AnimObjectRef, EntityInstance, EntityProperty, ModelObjectRef, PropertyValue,
-    SoundObjectRef, TextureObjectRef, WldFile, WorldInfo, EPT_ANGLE, EPT_ANGLE3D, EPT_ANIMATION,
-    EPT_ANIMOBJECT, EPT_BOOL, EPT_COLOR, EPT_ENTITYPTR, EPT_ENUM, EPT_FILENAME, EPT_FILENAMENODEP,
-    EPT_FLAGS, EPT_FLOAT, EPT_FLOAT3D, EPT_FLOATAABBOX3D, EPT_FLOATMATRIX3D, EPT_FLOATPLANE3D,
-    EPT_FLOATQUAT3D, EPT_ILLUMINATIONTYPE, EPT_INDEX, EPT_MODELINSTANCE, EPT_MODELOBJECT,
-    EPT_PLACEMENT3D, EPT_RANGE, EPT_SOUNDOBJECT, EPT_STRING, EPT_STRINGTRANS, RT_BRUSH,
-    RT_EDITORMODEL, RT_FIELDBRUSH, RT_ILLEGAL, RT_MODEL, RT_NONE, RT_SKAEDITORMODEL, RT_SKAMODEL,
-    RT_TERRAIN, RT_VOID,
+    encode_cp1252, AnimObjectRef, Brush, BrushMip, BrushPolygon, BrushPolygonProperties,
+    BrushSector, BrushTextureLayer, BspNode, EntityInstance, EntityProperty, ModelObjectRef,
+    PropertyValue, SectorLink, ShadowMapMeta, SoundObjectRef, TextureObjectRef, WldFile, WorldInfo,
+    EPT_ANGLE, EPT_ANGLE3D, EPT_ANIMATION, EPT_ANIMOBJECT, EPT_BOOL, EPT_COLOR, EPT_ENTITYPTR,
+    EPT_ENUM, EPT_FILENAME, EPT_FILENAMENODEP, EPT_FLAGS, EPT_FLOAT, EPT_FLOAT3D,
+    EPT_FLOATAABBOX3D, EPT_FLOATMATRIX3D, EPT_FLOATPLANE3D, EPT_FLOATQUAT3D, EPT_ILLUMINATIONTYPE,
+    EPT_INDEX, EPT_MODELINSTANCE, EPT_MODELOBJECT, EPT_PLACEMENT3D, EPT_RANGE, EPT_SOUNDOBJECT,
+    EPT_STRING, EPT_STRINGTRANS, RT_BRUSH, RT_EDITORMODEL, RT_FIELDBRUSH, RT_ILLEGAL, RT_MODEL,
+    RT_NONE, RT_SKAEDITORMODEL, RT_SKAMODEL, RT_TERRAIN, RT_VOID,
 };
 use crate::{Error, Result, Writer};
 
@@ -327,9 +328,276 @@ fn write_entity_body(w: &mut Writer, ent: &EntityInstance, dict: &mut DictBuilde
     Ok(())
 }
 
+fn write_texture_layer(w: &mut Writer, layer: &BrushTextureLayer, dict: &mut DictBuilder) {
+    dict.write_filename(w, &layer.texture_file);
+    w.write_f32(layer.u_on_s);
+    w.write_f32(layer.u_on_t);
+    w.write_f32(layer.v_on_s);
+    w.write_f32(layer.v_on_t);
+    w.write_f32(layer.u_offset);
+    w.write_f32(layer.v_offset);
+    w.write_u8(layer.scroll);
+    w.write_u8(layer.blend);
+    w.write_u8(layer.tex_flags);
+    w.write_u8(layer.dummy);
+    w.write_u32(layer.tex_color);
+}
+
+fn write_polygon_properties(w: &mut Writer, p: &BrushPolygonProperties) {
+    w.write_u8(p.surface_type);
+    w.write_u8(p.illumination_type);
+    w.write_u8(p.shadow_blend);
+    w.write_u8(p.mirror_type);
+    w.write_u8(p.gradient_type);
+    w.write_i8(p.shadow_cluster_size);
+    w.write_u16(p.pretender_distance);
+}
+
+fn write_shadow_map(w: &mut Writer, sm: &ShadowMapMeta) -> Result<()> {
+    w.write_tag(sm.tag);
+    w.write_u32(sm.flags);
+    w.write_i32(sm.first_mip_level);
+    w.write_i32(sm.mex_offset_x);
+    w.write_i32(sm.mex_offset_y);
+    w.write_i32(sm.mex_width);
+    w.write_i32(sm.mex_height);
+
+    match sm.layer_chunk {
+        Some(tag) if tag == *b"SHAL" => {
+            w.write_tag(tag);
+            w.write_i32(sm.shal_version);
+            w.write_i32(sm.poly_size_u);
+            w.write_i32(sm.poly_size_v);
+            w.write_i32(sm.layers.len() as i32);
+            for layer in &sm.layers {
+                w.write_u32(layer.flags);
+                w.write_i32(layer.mask_bits_or_bytes);
+                if layer.mask_bits_or_bytes != 0 {
+                    w.write_bytes(&layer.mask_data);
+                }
+                w.write_i32(layer.min_u);
+                w.write_i32(layer.min_v);
+                w.write_i32(layer.size_u);
+                w.write_i32(layer.size_v);
+            }
+        }
+        Some(tag) if tag == *b"SHLA" => {
+            w.write_tag(tag);
+            w.write_i32(sm.poly_size_u);
+            w.write_i32(sm.poly_size_v);
+            w.write_i32(sm.layers.len() as i32);
+            for layer in &sm.layers {
+                w.write_u32(layer.flags);
+                w.write_i32(layer.mask_bits_or_bytes);
+                w.write_bytes(&layer.mask_data);
+                w.write_i32(layer.min_u);
+                w.write_i32(layer.min_v);
+                w.write_i32(layer.size_u);
+                w.write_i32(layer.size_v);
+            }
+        }
+        Some(tag) if tag == *b"SHLY" => {
+            w.write_tag(tag);
+            w.write_i32(sm.layers.len() as i32);
+            for layer in &sm.layers {
+                w.write_u32(layer.flags);
+                w.write_i32(layer.mask_bits_or_bytes);
+                w.write_bytes(&layer.mask_data);
+                if (layer.flags & 0x02) != 0 {
+                    w.write_i32(layer.min_u);
+                    w.write_i32(layer.min_v);
+                    w.write_i32(layer.size_u);
+                    w.write_i32(layer.size_v);
+                }
+            }
+        }
+        Some(other) => {
+            return Err(Error::new(
+                w.len(),
+                format!("unsupported shadow layer chunk: {:?}", other),
+            ));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn write_bsp_tree(w: &mut Writer, nodes: &[BspNode]) {
+    w.write_tag(*b"BSP0");
+    w.write_i32(1); // version
+    let byte_size = 4 + nodes.len() * 48;
+    w.write_i32(byte_size as i32);
+    w.write_i32(nodes.len() as i32);
+    for node in nodes {
+        w.write_plane_f64(node.split_plane);
+        w.write_i32(node.location);
+        w.write_i32(node.front_index);
+        w.write_i32(node.back_index);
+        w.write_u32(node.plane_tag);
+    }
+    w.write_tag(*b"BSPE");
+}
+
+fn write_brush_polygon(
+    w: &mut Writer,
+    bpo_version: i32,
+    poly: &BrushPolygon,
+    dict: &mut DictBuilder,
+) -> Result<()> {
+    if bpo_version < 2 {
+        return Err(Error::new(
+            w.len(),
+            format!("encoding legacy BPOs version {bpo_version} is not supported"),
+        ));
+    }
+    w.write_i32(poly.plane_index);
+    w.write_u32(poly.color);
+    w.write_u32(poly.flags);
+    for layer in &poly.textures {
+        write_texture_layer(w, layer, dict);
+    }
+    write_polygon_properties(w, &poly.properties);
+    w.write_i32(poly.poly_edges.len() as i32);
+    for &e in &poly.poly_edges {
+        w.write_u32(e);
+    }
+    if bpo_version >= 4 {
+        w.write_i32(poly.tri_verts.len() as i32);
+        for &v in &poly.tri_verts {
+            w.write_i32(v);
+        }
+        w.write_i32(poly.tri_elems.len() as i32);
+        for &te in &poly.tri_elems {
+            w.write_i32(te);
+        }
+    }
+    write_shadow_map(w, &poly.shadow_map)?;
+    w.write_u32(poly.shadow_color);
+    Ok(())
+}
+
+fn write_brush_sector(w: &mut Writer, sec: &BrushSector, dict: &mut DictBuilder) -> Result<()> {
+    if sec.has_bsc_tag {
+        w.write_tag(*b"BSC ");
+        w.write_i32(sec.version);
+    }
+    if sec.version >= 1 {
+        write_wld_string(w, &sec.name);
+    }
+    w.write_u32(sec.color);
+    w.write_u32(sec.ambient);
+    w.write_u32(sec.flags);
+    if sec.version >= 2 {
+        w.write_u32(sec.flags2);
+    }
+    if sec.version >= 3 {
+        w.write_u32(sec.vis_flags);
+    }
+
+    w.write_tag(*b"VTXs");
+    w.write_i32(sec.vertices.len() as i32);
+    for &v in &sec.vertices {
+        w.write_vec3_f64(v);
+    }
+
+    w.write_tag(*b"PLNs");
+    w.write_i32(sec.planes.len() as i32);
+    for &p in &sec.planes {
+        w.write_plane_f64(p);
+    }
+
+    w.write_tag(*b"EDGs");
+    w.write_i32(sec.edges.len() as i32);
+    for &e in &sec.edges {
+        w.write_i32(e[0]);
+        w.write_i32(e[1]);
+    }
+
+    w.write_tag(*b"BPOs");
+    w.write_i32(sec.bpo_version);
+    w.write_i32(sec.polygons.len() as i32);
+    for poly in &sec.polygons {
+        write_brush_polygon(w, sec.bpo_version, poly, dict)?;
+    }
+
+    if sec.has_bsp0 {
+        write_bsp_tree(w, &sec.bsp_nodes);
+    }
+    Ok(())
+}
+
+fn write_brush_mip(
+    w: &mut Writer,
+    brush_version: i32,
+    mip: &BrushMip,
+    dict: &mut DictBuilder,
+) -> Result<()> {
+    if brush_version == 14 {
+        if mip.has_brmp {
+            w.write_tag(*b"BRMP");
+            w.write_f32(mip.max_distance);
+        } else {
+            w.write_f32(mip.legacy_mip_factor.unwrap_or(100.0));
+        }
+    }
+    w.write_i32(mip.sectors.len() as i32);
+    for sec in &mip.sectors {
+        write_brush_sector(w, sec, dict)?;
+    }
+    Ok(())
+}
+
+fn write_brush(w: &mut Writer, brush: &Brush, dict: &mut DictBuilder) -> Result<()> {
+    w.write_tag(*b"BR3D");
+    w.write_i32(brush.version);
+    w.write_i32(brush.mips.len() as i32);
+    for mip in &brush.mips {
+        write_brush_mip(w, brush.version, mip, dict)?;
+    }
+    w.write_tag(*b"BREN");
+    Ok(())
+}
+
+fn write_portal_sector_links(w: &mut Writer, links: &[SectorLink]) {
+    w.write_tag(*b"PSLS");
+    w.write_i32(1); // version
+    let size_patch = w.len();
+    w.write_i32(0);
+    let payload_start = w.len();
+    for link in links {
+        w.write_i32(link.sector_index);
+        w.write_i32(link.polygon_indices.len() as i32);
+        for &pi in &link.polygon_indices {
+            w.write_i32(pi);
+        }
+    }
+    w.write_i32(-1);
+    let chunk_size = w.len() - payload_start;
+    w.patch_i32(size_patch, chunk_size as i32);
+    w.write_tag(*b"PSLE");
+}
+
+fn write_brush_archive(w: &mut Writer, wld: &WldFile, dict: &mut DictBuilder) -> Result<()> {
+    w.write_tag(*b"BRAR");
+    w.write_i32(wld.brushes.len() as i32);
+    for brush in &wld.brushes {
+        write_brush(w, brush, dict)?;
+    }
+    if wld.has_psls {
+        write_portal_sector_links(w, &wld.portal_sector_links);
+    }
+    w.write_tag(*b"EOAR");
+    if wld.has_trar {
+        w.write_tag(*b"TRAR");
+        w.write_i32(wld.terrain_count);
+        w.write_tag(*b"EOTA");
+    }
+    Ok(())
+}
+
 /// Encodes a [`WldFile`] back into Serious Engine 1 (Build 10000) `.wld` binary format.
 pub fn encode_wld(wld: &WldFile) -> Result<Vec<u8>> {
-    let mut w = Writer::with_capacity(wld.raw_brush_payload.len().saturating_add(4096));
+    let mut w = Writer::with_capacity(64 * 1024);
 
     // 1. Optional BUIV header
     if let Some(major) = wld.build_major {
@@ -345,25 +613,20 @@ pub fn encode_wld(wld: &WldFile) -> Result<Vec<u8>> {
         write_world_info(&mut w, bwi, None);
     }
 
-    // 4. Brush dictionary & raw payload
+    // 4. Brush dictionary & structured brush archive
+    let mut brush_dict = DictBuilder::new(wld.has_brush_dict, &wld.brush_dict_entries);
     if wld.has_brush_dict {
         w.write_tag(*b"DPOS");
         let brush_dpos_patch = w.len();
         w.write_i32(0);
 
-        w.write_bytes(&wld.raw_brush_payload);
+        write_brush_archive(&mut w, wld, &mut brush_dict)?;
 
         let brush_dict_offset = w.len();
         w.patch_i32(brush_dpos_patch, brush_dict_offset as i32);
-
-        w.write_tag(*b"DICT");
-        w.write_i32(wld.brush_dict_entries.len() as i32);
-        for entry in &wld.brush_dict_entries {
-            w.write_dfnm(entry);
-        }
-        w.write_tag(*b"DEND");
+        brush_dict.flush_dict(&mut w);
     } else {
-        w.write_bytes(&wld.raw_brush_payload);
+        write_brush_archive(&mut w, wld, &mut brush_dict)?;
     }
 
     // 5. State dictionary seed (preserves existing indices 0..N-1)
@@ -775,6 +1038,25 @@ mod tests {
             right_file: String::new(),
             params: [0.0; 12],
         };
+    }
+
+    #[test]
+    fn mutated_polygon_flags_and_texture_round_trip() {
+        let original = build_synthetic_wld_bytes();
+        let mut parsed = WldFile::parse(&original).expect("parse synthetic wld");
+        let poly = &mut parsed.brushes[0].mips[0].sectors[0].polygons[0];
+        poly.flags |= crate::wld::BPOF_DOUBLESIDED;
+        poly.textures[0].texture_file = "Textures\\CustomWall.tex".into();
+
+        let reencoded = encode_wld(&parsed).expect("encode mutated brush");
+        let reparsed = WldFile::parse(&reencoded).expect("reparse mutated brush");
+        let rp = &reparsed.brushes[0].mips[0].sectors[0].polygons[0];
+        assert_ne!(rp.flags & crate::wld::BPOF_DOUBLESIDED, 0);
+        assert_eq!(rp.textures[0].texture_file, "Textures\\CustomWall.tex");
+        assert!(reparsed
+            .brush_dict_entries
+            .iter()
+            .any(|e| e == "Textures\\CustomWall.tex"));
     }
 
     #[test]

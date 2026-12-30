@@ -744,8 +744,22 @@ pub fn apply_wld_json_patch(wld: &mut WldFile, json_str: &str) -> Result<WldPatc
             let new_path = item
                 .as_str()
                 .ok_or_else(|| Error::new(0, format!("brush_textures[{i}] must be a string")))?;
-            if wld.brush_dict_entries[i] != new_path {
+            let old_path = wld.brush_dict_entries[i].clone();
+            if old_path != new_path {
                 wld.brush_dict_entries[i] = new_path.to_owned();
+                for b in &mut wld.brushes {
+                    for m in &mut b.mips {
+                        for sec in &mut m.sectors {
+                            for poly in &mut sec.polygons {
+                                for layer in &mut poly.textures {
+                                    if layer.texture_file == old_path {
+                                        layer.texture_file = new_path.to_owned();
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 summary.brush_textures_swapped += 1;
             }
         }
@@ -768,7 +782,23 @@ pub fn apply_wld_json_patch(wld: &mut WldFile, json_str: &str) -> Result<WldPatc
                 if (*entry == *old_path || entry.to_ascii_lowercase() == old_lower)
                     && *entry != *new_path
                 {
+                    let prev = entry.clone();
                     *entry = new_path.to_owned();
+                    for b in &mut wld.brushes {
+                        for m in &mut b.mips {
+                            for sec in &mut m.sectors {
+                                for poly in &mut sec.polygons {
+                                    for layer in &mut poly.textures {
+                                        if layer.texture_file == prev
+                                            || layer.texture_file.to_ascii_lowercase() == old_lower
+                                        {
+                                            layer.texture_file = new_path.to_owned();
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                     summary.brush_textures_swapped += 1;
                 }
             }
@@ -1031,15 +1061,10 @@ mod tests {
             }),
             has_brush_dict: true,
             brush_dict_entries: vec!["Textures\\Wall.tex".into(), "Textures\\Floor.tex".into()],
-            raw_brush_payload: {
-                let mut w = crate::Writer::new();
-                w.write_tag(*b"BRAR");
-                w.write_i32(0);
-                w.write_tag(*b"EOAR");
-                w.into_inner()
-            },
             brushes: Vec::new(),
+            has_psls: false,
             portal_sector_links: Vec::new(),
+            has_trar: false,
             terrain_count: 0,
             has_state_dict: true,
             state_dict_entries: vec!["Classes\\Marker.ecl".into()],

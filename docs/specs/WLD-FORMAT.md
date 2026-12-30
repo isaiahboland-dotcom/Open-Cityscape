@@ -675,6 +675,33 @@ All 15 vanilla Build 10000.3 `.wld` maps—10 deathmatch maps (`DM_01_CS.wld`–
 | State `DICT` entry count | `54..317` |
 | Entity count (`ENs2`) | `222..8102` |
 | `ANGLE3D` → `FLOATmatrix3D` max error | `0.000000` across all 15 maps |
+| `BR3D` version | `14` in all 15 maps |
+| `BRMP` chunk tag | Present on 100% of mips (`5..906` mips per map) |
+| `BSC ` version | `3` in all 15 maps (`14..1374` sectors per map) |
+| `BPOs` version | `4` in all 15 maps (`493..15743` polygons, `618..39890` triangles) |
+| `LSHM` + `SHAL` v1 | Present on 100% of polygons (`0..52312` shadow layers) |
+| `BSP0 ... BSPE` v1 | Present on 100% of sectors (`354..14643` nodes) |
+| `PSLS ... PSLE` v1 | Present in all 15 maps (`51..127464` links) |
+
+### 10.1 Per-Map Empirical `BRAR ... EOAR` Summary
+
+| Map | Brushes | Mips | Sectors | Vertices | Planes | Edges | Polygons | Triangles | BSP Nodes | Shadow Layers | PSLS Links |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `DM_01_CS.wld` | 139 | 139 | 248 | 3,732 | 1,902 | 5,529 | 2,311 | 6,464 | 2,007 | 5,273 | 980 |
+| `DM_02_AQ.wld` | 180 | 180 | 341 | 5,721 | 3,213 | 8,964 | 3,536 | 10,129 | 2,969 | 14,130 | 525 |
+| `DM_03_AQ.wld` | 99 | 99 | 174 | 2,990 | 1,578 | 4,427 | 1,755 | 5,236 | 1,908 | 9,181 | 458 |
+| `DM_04_SW.wld` | 35 | 35 | 207 | 4,397 | 2,071 | 6,983 | 2,936 | 7,937 | 3,033 | 6,005 | 634 |
+| `DM_05_S.wld` | 256 | 256 | 329 | 4,464 | 2,767 | 6,789 | 3,065 | 7,612 | 1,268 | 6,771 | 222 |
+| `DM_06_S.wld` | 104 | 104 | 127 | 1,569 | 1,022 | 2,392 | 1,078 | 2,630 | 392 | 2,056 | 82 |
+| `DM_07_S.wld` | 76 | 76 | 113 | 1,756 | 1,018 | 2,605 | 1,089 | 3,060 | 434 | 986 | 104 |
+| `DM_08_S.wld` | 111 | 111 | 166 | 2,714 | 1,705 | 4,286 | 2,049 | 4,760 | 1,016 | 2,326 | 182 |
+| `DM_09_W.wld` | 5 | 5 | 14 | 337 | 444 | 887 | 578 | 618 | 1,793 | 0 | 137 |
+| `DM_10_W.wld` | 33 | 33 | 48 | 654 | 386 | 1,046 | 493 | 1,112 | 354 | 586 | 51 |
+| `_1_wilderness.wld` | 523 | 524 | 885 | 14,920 | 8,627 | 24,255 | 11,023 | 26,221 | 14,643 | 25,927 | 10,751 |
+| `_2_CityScape.wld` | 905 | 906 | 1,374 | 22,339 | 12,745 | 34,760 | 15,247 | 39,232 | 12,555 | 52,312 | 28,160 |
+| `_3_Aqueducts.wld` | 500 | 500 | 834 | 13,528 | 7,540 | 20,782 | 8,393 | 23,705 | 7,602 | 27,626 | 3,312 |
+| `_4_Subway.wld` | 515 | 515 | 1,168 | 22,224 | 11,034 | 36,059 | 15,743 | 39,890 | 12,342 | 20,149 | 127,464 |
+| `_5_Slums.wld` | 587 | 588 | 788 | 10,718 | 6,365 | 16,062 | 7,163 | 18,280 | 3,473 | 12,924 | 626 |
 
 ---
 
@@ -682,8 +709,9 @@ All 15 vanilla Build 10000.3 `.wld` maps—10 deathmatch maps (`DM_01_CS.wld`–
 
 To guarantee that edited `.wld` files remain valid for Build 10000.3 without regenerating engine-internal spatial data:
 
-- **Brush payload preservation:** Copy the `BRAR ... EOAR` payload (and optional `TRAR ... EOTA` section) verbatim so brush geometry, BSP trees, shadow maps, and portal-sector links remain untouched.
-- **Brush texture swapping:** Modify texture references by updating entries inside the brush `DICT ... DEND` filename table while preserving entry count and indices.
+- **Structurally parsed and re-serialized (`BRAR ... EOAR`):** `BRAR`, `BR3D`, `BRMP`, `BSC `, `VTXs`, `PLNs`, `EDGs`, `BPOs` (plane index, colors, flags, 3 texture layers, 8-byte surface properties, directed edges, triangulation arrays, shadow color), `LSHM`/`SHAL` headers and layer metadata, `BSP0`/`BSPE` node records, and `PSLS`/`PSLE` link tables.
+- **Preserved verbatim inside structured records:** `SHAL`/`SHLA`/`SHLY` shadow layer bitmask byte arrays (`mask_data`), `BSP0` node records, and `PSLS` link tables (no BSP or shadowmap recomputation on write).
+- **Brush texture swapping:** Update both `brush_dict_entries` and matching polygon `textures[k].texture_file` references so `DictBuilder` preserves original brush dictionary indices and indices remain consistent on re-serialization.
 - **World state (`WSTA`) re-serialization:** Re-serialize `WSTA` in full with recalculated `DPOS`/`DICT`/`DEND` byte offsets, preserving the original state dictionary index ordering and appending new filenames only when introduced by edits.
 - **Opaque parameter and trailer preservation:** Preserve `CSoundObject` 80-byte parameter blocks and `ENT4` subclass trailers verbatim, recalculating `ENT4.data_size` on write.
-- **Deferred to future releases:** Full brush geometry, BSP, and shadow-map authoring, as well as field-level decoding of `CSoundObject` parameter blocks and entity subclass trailers.
+- **Deferred to future releases (v0.5+):** Full CSG/BSP authoring, shadowmap/lightmap baking, non-empty `TRAR` terrain archives, field-level decoding of `CSoundObject` 80-byte parameter blocks, and entity subclass trailer decoding.

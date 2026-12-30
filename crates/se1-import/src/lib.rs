@@ -5,6 +5,7 @@ mod mdl_anim;
 mod mdl_encode;
 pub mod tex;
 pub mod wld;
+mod wld_brush;
 mod wld_encode;
 mod wld_json;
 
@@ -507,6 +508,12 @@ impl Writer {
         self.write_f32(v[2]);
     }
 
+    pub fn write_vec3_f64(&mut self, v: [f64; 3]) {
+        self.write_f64(v[0]);
+        self.write_f64(v[1]);
+        self.write_f64(v[2]);
+    }
+
     pub fn write_placement(&mut self, p: Placement3D) {
         self.write_vec3_f32(p.position);
         self.write_vec3_f32(p.angles);
@@ -521,6 +528,11 @@ impl Writer {
     pub fn write_plane_f32(&mut self, p: Plane3f) {
         self.write_vec3_f32(p.normal);
         self.write_f32(p.distance);
+    }
+
+    pub fn write_plane_f64(&mut self, p: Plane3d) {
+        self.write_vec3_f64(p.normal);
+        self.write_f64(p.distance);
     }
 
     pub fn write_aabbox_f32(&mut self, b: AaBBox3f) {

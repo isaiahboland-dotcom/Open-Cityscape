@@ -65,6 +65,11 @@ All files below were inspected exclusively to author [TEX-FORMAT.md](./TEX-FORMA
 | `Sources/Engine/Terrain/TerrainArchive.cpp` | 1–75 | GPL-2.0 (`Copyright (c) 2002-2012 Croteam Ltd.`) | No |
 | `Sources/Engine/Terrain/Terrain.cpp` | 1855–1939 (grep reference) | GPL-2.0 (`Copyright (c) 2002-2012 Croteam Ltd.`) | No |
 
+## Empirical Additions (No Upstream GPL-2.0 Source Consulted)
+
+- **Build 10000.3 `.wld` audit and lossless round-trip sections** ([WLD-FORMAT.md](./WLD-FORMAT.md) §8.4, §10, §11): derived solely from the independent `crates/se1-import` parser and empirical inspection of the 15 vanilla `.wld` files (10 deathmatch and 5 campaign maps). No additional upstream GPL-2.0 files were consulted for these additions, and no retail assets are reproduced in the specification.
+- **v0.4.0 empirical `BRAR ... EOAR` brush/sector/BSP audit** ([WLD-FORMAT.md](./WLD-FORMAT.md) §10.1, §11): verified `BR3D` v14, `BRMP`, `BSC ` v3, `VTXs`, `PLNs`, `EDGs`, `BPOs` v4, `LSHM`/`SHAL` v1, `BSP0`/`BSPE` v1, and `PSLS`/`PSLE` v1 across all 15 vanilla `.wld` maps in `source/installed/` with zero upstream GPL-2.0 source consulted.
+
 ## License Compliance Summary
 
 - **Non-GPL-2.0 files encountered**: None. Every consulted file carries the standard GNU General Public License version 2 header from Croteam Ltd.

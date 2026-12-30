@@ -328,6 +328,29 @@ impl StudioApp {
                     }
                 }
             }
+            InspectorAction::ExportWldObj => {
+                let Some(LoadedAsset::Wld(state)) = self.loaded.as_ref() else {
+                    return;
+                };
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("Wavefront OBJ", &["obj"])
+                    .set_file_name(format!("{default_stem}.obj"))
+                    .save_file()
+                {
+                    let obj = state.wld.to_obj();
+                    match fs::write(&dest, obj) {
+                        Ok(()) => {
+                            self.set_status(
+                                format!("Exported map OBJ to {}", dest.display()),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(format!("Map OBJ export failed: {e}"), true);
+                        }
+                    }
+                }
+            }
             InspectorAction::ApplyWldPatch => {
                 let Some(LoadedAsset::Wld(state)) = self.loaded.as_ref() else {
                     return;

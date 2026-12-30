@@ -4,10 +4,10 @@ Independent Rust tooling and modding suite for *Carnivores: Cityscape* (Serious 
 
 ## Workspace Layout
 
-- `crates/se1-import` — Independent Rust decoders/encoders for `.tex` (v3/v4), `.mdl` (V007–V010), `.wld` (Build 10000), and non-destructive `.gro` override archive packing, plus CLI tools:
+- `crates/se1-import` — Independent Rust decoders/encoders for `.tex` (v3/v4), `.mdl` (V007–V010), `.wld` (Build 10000; including lossless round-trip encoder `wld_encode.rs` and JSON v1 exporter/patcher `wld_json.rs`), and non-destructive `.gro` override archive packing, plus CLI tools:
   - `se1-validate` — validates `.tex`, `.mdl`, and `.wld` assets to EOF.
-  - `se1-pack` — converts PNG→`.tex`, OBJ and animated bundles→V010 `.mdl` (`obj2mdl`, `mdl2anim`, `anim2mdl`), and packs override `.gro` archives.
-- `crates/opencityscape-studio` — Cross-platform `eframe`/`egui` GUI modding suite for browsing, previewing, round-tripping, and exporting non-destructive `.gro` override mods.
+  - `se1-pack` — converts PNG→`.tex`, OBJ and animated bundles→V010 `.mdl` (`obj2mdl`, `mdl2anim`, `anim2mdl`), `.wld`↔JSON v1 patches (`wld2json`, `json2wld`), and packs override `.gro` archives.
+- `crates/opencityscape-studio` — Cross-platform `eframe`/`egui` GUI modding suite (including the interactive `.wld` editor in `wld_inspector.rs`) for browsing, previewing, round-tripping, and exporting non-destructive `.gro` override mods.
 - `tools/gro-inspector` — Utility for inspecting `.gro` archive contents.
 
 Specifications live under `docs/specs/` with GPL-2.0 provenance tracked in `docs/specs/PROVENANCE.md`.
@@ -49,7 +49,7 @@ cargo run --release -p opencityscape-studio -- --game-dir /path/to/CarnivoresCit
 2. Inspect assets:
    - **`.tex`**: mip0 RGBA preview over a checkerboard, metadata, **Export PNG**, and **Replace from PNG** (encodes v4 `.tex` and stages in memory).
    - **`.mdl`**: interactive orbit/zoom `egui::Painter` preview, animation sequence selector, **Play**/**Pause** playback, sequence/model frame scrubbing, metadata inspection, **Export OBJ...**, **Export Animated Bundle...**, **Replace from Static OBJ...**, and **Replace from Anim Manifest...** (encodes static or multi-frame animated V010 `.mdl` and stages in memory).
-   - **`.wld`**: read-only summary statistics and searchable entity class table.
+   - **`.wld`**: interactive inspector/editor with **World Metadata** editing, searchable/filterable entity class list, entity placement and rotation (`H, P, B`) editing, typed property editing, **Clone Entity** / **Delete Entity**, **Stage Changes** (non-destructive VFS override staging), **Export WLD JSON...**, **Apply WLD Patch...**, and **Revert Override**.
 3. Click **Export Override .gro (N)...** in the top bar to write a non-destructive override `.gro` archive. Retail files are never modified on disk.
 
 ## Batch Modding with `se1-pack`
@@ -69,9 +69,21 @@ se1-pack mdl2anim input.mdl output_bundle/ [--mip N]
 # Encode a manifest.json + per-frame OBJ bundle into a V010 .mdl
 se1-pack anim2mdl output_bundle/manifest.json output/Models/example.mdl [--mex-width N] [--mex-height N]
 
+# Export a .wld world into a JSON v1 document
+se1-pack wld2json input.wld world.json
+
+# Apply a JSON v1 patch to a base .wld and write the modified .wld
+se1-pack json2wld base.wld patch.json output/Worlds/example.wld
+
 # Pack a directory tree into a non-destructive override .gro archive
 se1-pack pack-gro output/ my_mod_override.gro [--store]
 ```
+
+### `.wld` Modding Workflow (JSON v1 Patching)
+
+- `wld2json` exports world metadata, brush dictionary texture entries, and entities (placements, flags, typed properties) to a JSON v1 document.
+- `json2wld` applies a JSON v1 patch on top of an original base `.wld` file, preserving the `BRAR ... EOAR` (and optional `TRAR ... EOTA`) payloads verbatim so brush geometry, BSP trees, shadow maps, and portal-sector links remain intact.
+- Edited `.wld` files can be staged directly in `opencityscape-studio` via **Stage Changes** or **Apply WLD Patch...** and exported inside a non-destructive override `.gro` archive.
 
 ### Animated `.mdl` Bundle (`manifest.json` + per-frame OBJ)
 

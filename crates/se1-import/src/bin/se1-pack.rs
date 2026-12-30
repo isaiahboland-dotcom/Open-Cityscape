@@ -17,6 +17,7 @@ fn usage() -> &'static str {
      se1-pack mdl2anim <input.mdl> <output-dir> [--mip N]\n  \
      se1-pack wld2json <input.wld> <output.json>\n  \
      se1-pack json2wld <base.wld> <patch.json> <output.wld>\n  \
+     se1-pack wld2obj <input.wld> <output.obj>\n  \
      se1-pack pack-gro <input-dir> <output.gro> [--store]"
 }
 
@@ -310,6 +311,31 @@ fn cmd_json2wld(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn cmd_wld2obj(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        return Err(usage().to_string());
+    }
+    let input = Path::new(&args[0]);
+    let output = Path::new(&args[1]);
+    let bytes = fs::read(input).map_err(|e| format!("read {}: {e}", input.display()))?;
+    let wld = WldFile::parse(&bytes).map_err(|e| e.to_string())?;
+    let stats = wld.stats();
+    let obj = wld.to_obj();
+    ensure_parent_dir(output)?;
+    fs::write(output, obj.as_bytes()).map_err(|e| format!("write {}: {e}", output.display()))?;
+    println!(
+        "wld2obj: {} -> {} (brushes={}, sectors={}, polygons={}, vertices={}, {} bytes)",
+        input.display(),
+        output.display(),
+        stats.brushes,
+        stats.sectors,
+        stats.polygons,
+        stats.vertices,
+        obj.len()
+    );
+    Ok(())
+}
+
 fn cmd_pack_gro(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err(usage().to_string());
@@ -368,6 +394,7 @@ fn main() -> ExitCode {
         "mdl2anim" => cmd_mdl2anim(rest),
         "wld2json" => cmd_wld2json(rest),
         "json2wld" => cmd_json2wld(rest),
+        "wld2obj" => cmd_wld2obj(rest),
         "pack-gro" => cmd_pack_gro(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());

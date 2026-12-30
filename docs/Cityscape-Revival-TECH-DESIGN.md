@@ -184,6 +184,8 @@ No dynamic CSG, no SE1 scripting parity, no network. The adapter imports content
 
 3DS: keep for Hunt mode; drop it for Cityscape mode (brush worlds + interiors will hurt at that spec).
 
+> **Current tooling status (v0.3.0):** Build 10000 `.wld` lossless round-trip encoding (`crates/se1-import/src/wld_encode.rs`), JSON v1 export/patch (`crates/se1-import/src/wld_json.rs`), `se1-pack` subcommands (`wld2json`, `json2wld`), and the interactive `opencityscape-studio` `.wld` editor (`crates/opencityscape-studio/src/wld_inspector.rs`) are implemented and verified against all 15 vanilla maps. Full brush geometry, BSP, and shadow-map authoring remain deferred.
+
 ## 8. Risk register
 
 | Risk | Mitigation |

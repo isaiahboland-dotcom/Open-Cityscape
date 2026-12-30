@@ -300,6 +300,64 @@ fn run_json_parity_and_mutation_test(path: &Path, original: &[u8]) {
     }
 }
 
+fn run_wld2obj_smoke_test(label: &str, wld: &WldFile) {
+    let obj = wld.to_obj();
+    let mut v_count = 0usize;
+    let mut vt_count = 0usize;
+    let mut vn_count = 0usize;
+    let mut mtl_count = 0usize;
+    let mut f_count = 0usize;
+    for line in obj.lines() {
+        if line.starts_with("v ") {
+            v_count += 1;
+        } else if line.starts_with("vt ") {
+            vt_count += 1;
+        } else if line.starts_with("vn ") {
+            vn_count += 1;
+        } else if line.starts_with("usemtl ") {
+            mtl_count += 1;
+        } else if line.starts_with("f ") {
+            f_count += 1;
+            for tok in line.split_whitespace().skip(1) {
+                let mut parts = tok.split('/');
+                let vi: usize = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| panic!("{label}: invalid face vertex index in '{line}'"));
+                let vti: usize = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| panic!("{label}: invalid face vt index in '{line}'"));
+                let vni: usize = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .unwrap_or_else(|| panic!("{label}: invalid face vn index in '{line}'"));
+                assert!(
+                    vi >= 1 && vi <= v_count,
+                    "{label}: v index {vi} out of range 1..={v_count}"
+                );
+                assert!(
+                    vti >= 1 && vti <= vt_count,
+                    "{label}: vt index {vti} out of range 1..={vt_count}"
+                );
+                assert!(
+                    vni >= 1 && vni <= vn_count,
+                    "{label}: vn index {vni} out of range 1..={vn_count}"
+                );
+            }
+        }
+    }
+    assert!(v_count > 0, "{label}: wld2obj emitted no vertices");
+    assert!(vt_count > 0, "{label}: wld2obj emitted no UVs");
+    assert!(vn_count > 0, "{label}: wld2obj emitted no normals");
+    assert!(mtl_count > 0, "{label}: wld2obj emitted no usemtl");
+    assert!(f_count > 0, "{label}: wld2obj emitted no faces");
+    eprintln!(
+        "WLD2OBJ OK: {label} v={v_count} vt={vt_count} vn={vn_count} usemtl={mtl_count} f={f_count} ({} bytes)",
+        obj.len()
+    );
+}
+
 #[test]
 fn vanilla_wld_exact_roundtrip_and_json_patch() {
     let dir = installed_dir();
@@ -326,9 +384,19 @@ fn vanilla_wld_exact_roundtrip_and_json_patch() {
         let original = fs::read(path).expect("read .wld");
         let wld =
             WldFile::parse(&original).unwrap_or_else(|e| panic!("parse {}: {e}", path.display()));
+        let stats = wld.stats();
+        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        assert!(stats.brushes > 0, "{name}: expected non-zero brushes");
+        assert!(stats.sectors > 0, "{name}: expected non-zero sectors");
+        assert!(stats.polygons > 0, "{name}: expected non-zero polygons");
+        assert!(stats.vertices > 0, "{name}: expected non-zero vertices");
+        assert!(stats.bsp_nodes > 0, "{name}: expected non-zero bsp_nodes");
+        eprintln!(
+            "BRUSH STATS: {name:18} brushes={:3} sectors={:4} polygons={:5} vertices={:5} bsp_nodes={:5}",
+            stats.brushes, stats.sectors, stats.polygons, stats.vertices, stats.bsp_nodes
+        );
         let reencoded =
             encode_wld(&wld).unwrap_or_else(|e| panic!("encode {}: {e}", path.display()));
-        let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
         if reencoded != original {
             // Check if exact structural parity holds (e.g. uninitialized nonzero C++ BOOL
             // values in `_2_CityScape.wld` normalized to 1 while retaining identical byte length).
@@ -395,6 +463,7 @@ fn vanilla_wld_exact_roundtrip_and_json_patch() {
             || name.eq_ignore_ascii_case("_1_wilderness.wld")
         {
             run_json_parity_and_mutation_test(path, &original);
+            run_wld2obj_smoke_test(name, &wld);
         }
     }
     if !failures.is_empty() {

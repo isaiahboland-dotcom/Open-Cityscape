@@ -40,6 +40,7 @@ pub enum InspectorAction {
     ReplaceFromAnimManifest,
     StageWld,
     ExportWldJson,
+    ExportWldObj,
     ApplyWldPatch,
     RevertOverride,
 }

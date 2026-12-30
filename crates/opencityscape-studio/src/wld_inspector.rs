@@ -6,12 +6,15 @@ use se1_import::wld::{
 };
 
 use crate::inspectors::InspectorAction;
+use crate::wld_viewport::{draw_wld_viewport, WldRenderMesh, WldViewportState};
 
 /// Editable UI state for a loaded `.wld` world asset.
 pub struct WldInspectorState {
     pub wld: WldFile,
     pub stats: WldStats,
     pub class_counts: Vec<(String, usize)>,
+    pub render_mesh: WldRenderMesh,
+    pub viewport: WldViewportState,
     pub entity_search: String,
     pub class_filter: Option<String>,
     pub selected_entity_id: Option<u32>,
@@ -24,11 +27,15 @@ impl WldInspectorState {
     pub fn new(wld: WldFile) -> Self {
         let stats = wld.stats();
         let class_counts = compute_class_counts(&wld);
+        let render_mesh = WldRenderMesh::from_wld(&wld);
+        let viewport = WldViewportState::from_mesh(&render_mesh);
         let bg_color_hex = format!("0x{:08X}", wld.background_color);
         Self {
             wld,
             stats,
             class_counts,
+            render_mesh,
+            viewport,
             entity_search: String::new(),
             class_filter: None,
             selected_entity_id: None,
@@ -130,6 +137,9 @@ pub fn draw_wld_inspector(
         }
         if ui.button("Export WLD JSON...").clicked() {
             action = Some(InspectorAction::ExportWldJson);
+        }
+        if ui.button("Export Map OBJ...").clicked() {
+            action = Some(InspectorAction::ExportWldObj);
         }
         if ui.button("Apply WLD Patch...").clicked() {
             action = Some(InspectorAction::ApplyWldPatch);
@@ -236,12 +246,54 @@ pub fn draw_wld_inspector(
                     ui.monospace(format!("{}", state.stats.entities));
                     ui.end_row();
 
+                    ui.label("Vertices:");
+                    ui.monospace(format!("{}", state.stats.vertices));
+                    ui.label("BSP Nodes:");
+                    ui.monospace(format!("{}", state.stats.bsp_nodes));
+                    ui.end_row();
+
                     ui.label("Missions (SSM3):");
                     ui.monospace(format!("{}", state.wld.world_info.missions.len()));
                     ui.label("Brush Textures:");
                     ui.monospace(format!("{}", state.wld.brush_dict_entries.len()));
                     ui.end_row();
                 });
+        });
+
+    egui::CollapsingHeader::new("3D Map Preview")
+        .id_salt("wld_3d_preview_header")
+        .default_open(true)
+        .show(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut state.viewport.shaded, "Shaded");
+                ui.checkbox(&mut state.viewport.wireframe, "Wireframe");
+                ui.checkbox(&mut state.viewport.show_entities, "Entity Markers");
+                if ui.button("Reset Camera").clicked() {
+                    state.viewport.reset_camera(&state.render_mesh);
+                }
+                if ui
+                    .add_enabled(
+                        state.selected_entity_id.is_some(),
+                        egui::Button::new("Focus Selected"),
+                    )
+                    .clicked()
+                {
+                    if let Some(sel_id) = state.selected_entity_id {
+                        if let Some(ent) = state.wld.entities.iter().find(|e| e.entity_id == sel_id)
+                        {
+                            state.viewport.focus_point(ent.placement.position, 28.0);
+                        }
+                    }
+                }
+            });
+            draw_wld_viewport(
+                ui,
+                &state.wld,
+                &state.render_mesh,
+                &mut state.viewport,
+                state.selected_entity_id,
+                state.show_deleted,
+            );
         });
 
     ui.separator();
