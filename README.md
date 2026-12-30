@@ -8,6 +8,7 @@ Independent Rust tooling and modding suite for *Carnivores: Cityscape* (Serious 
   - `se1-validate` — validates `.tex`, `.mdl`, and `.wld` assets to EOF.
   - `se1-pack` — converts PNG→`.tex`, OBJ and animated bundles→V010 `.mdl` (`obj2mdl`, `mdl2anim`, `anim2mdl`), `.wld`↔JSON v1 patches (`wld2json`, `json2wld`), and packs override `.gro` archives.
 - `crates/opencityscape-studio` — Cross-platform `eframe`/`egui` GUI modding suite (including the interactive `.wld` editor in `wld_inspector.rs`) for browsing, previewing, round-tripping, and exporting non-destructive `.gro` override mods.
+- `crates/opencityscape-engine` — GPU-accelerated runtime vertical slice (`opencityscape-engine`): renders `.wld` worlds with textured brushes and animated `.mdl` entities, with first-person walk/noclip and collision.
 - `tools/gro-inspector` — Utility for inspecting `.gro` archive contents.
 
 Specifications live under `docs/specs/` with GPL-2.0 provenance tracked in `docs/specs/PROVENANCE.md`.
@@ -19,7 +20,7 @@ Standalone executables are published on [GitHub Releases](https://github.com/isa
 - **Windows (x86_64):** `opencityscape-studio-<version>-windows-x86_64.zip`
 - **Linux (x86_64):** `opencityscape-studio-<version>-linux-x86_64.tar.gz`
 
-Each archive includes `opencityscape-studio` (`.exe` on Windows), the `se1-pack` CLI (`.exe` on Windows), `README.md`, and `LICENSE` (when present).
+Each archive includes `opencityscape-studio`, `opencityscape-engine` (`.exe` on Windows), the `se1-pack` CLI (`.exe` on Windows), `README.md`, and `LICENSE` (when present).
 
 ## Building & Testing
 
@@ -29,11 +30,22 @@ Run all workspace unit tests:
 cargo test --workspace
 ```
 
-Build the release binaries (`opencityscape-studio` and `se1-pack`):
+Build the release binaries (`opencityscape-studio`, `opencityscape-engine`, and `se1-pack`):
 
 ```bash
-cargo build --release -p opencityscape-studio -p se1-import --bin opencityscape-studio --bin se1-pack
+cargo build --release -p opencityscape-studio -p opencityscape-engine -p se1-import --bin opencityscape-studio --bin opencityscape-engine --bin se1-pack
 ```
+
+## Running OpenCityscape Engine (v0.3.0 Vertical Slice)
+
+```bash
+cargo run --release -p opencityscape-engine -- --data /path/to/CarnivoresCityscape --map DM_01_CS.wld
+cargo run --release -p opencityscape-engine -- --data /path/to/CarnivoresCityscape --map _2_CityScape.wld
+```
+
+`--map` accepts a file path or a map name resolved through the `.gro`/loose-file VFS. Add `--dry-run` to load the map and run a headless walk simulation without opening a window. Requires OpenGL 3.2+ (or GLES 3.0).
+
+Controls: click to capture the mouse (`Esc` releases; without capture, click-drag looks around), `WASD`/arrows move, `Shift` sprint, `Space` jump, `V` or `F1` toggles Walk (collision + gravity) and Noclip (free-fly; `Ctrl` descends). The HUD shows FPS, map, position, loaded brush/entity/texture counts, and the movement mode. Spawn uses the map's `PlayerMarker` entity (falling back to the first sector center).
 
 ## Running OpenCityscape Studio
 

@@ -2,6 +2,25 @@
 
 All notable changes to OpenCityscape are documented in this file.
 
+## [0.3.0]
+
+Consolidated release covering `.wld` editing tooling, structural world parsing, the textured Studio viewport, and the first playable runtime.
+
+### Added
+- **`.wld` round-trip and patching**: lossless byte-exact encoder (`wld_encode.rs`), JSON v1 export/patch (`wld_json.rs`), `se1-pack wld2json` / `json2wld`, and Studio **Export WLD JSON...** / **Apply WLD Patch...**.
+- **Structural brush/BSP parsing** (`wld_brush.rs`): `BR3D` v14 brushes, mips, sectors, vertices/planes/edges, `BPOs` v4 polygons and triangulation, `LSHM`/`SHAL` shadow maps, `BSP0` trees, and `PSLS` portal-sector links, with `se1-pack wld2obj` OBJ export.
+- **`ENT4` entity trailers and `CSoundObject`** decoding (`CLiveEntity`, `CRationalEntity`, verbatim tail tags, 80-byte sound parameter block).
+- **`opencityscape-studio`**: textured 3D `.wld` viewport with mip-0 brush textures, 3D entity picking, and inline world-metadata/entity/property editors with clone, delete, stage, and revert.
+- **`opencityscape-engine`** (new crate): GPU-accelerated playable vertical slice.
+  - OpenGL renderer (`eframe`/`glow`) with a 24-bit depth buffer: textured `.wld` brush polygons with `mex_width`/`mex_height` UV tiling, directional + ambient lighting, and frustum-culled animated `.mdl` entities placed from `placement` + `ANGLE3D` rotation, playing their default `ADAT` sequence with GPU frame interpolation.
+  - First-person controls: mouse-look, `WASD`, `Shift` sprint, `Space` jump, `V`/`F1` toggle between Walk (collision + gravity) and Noclip.
+  - Capsule/triangle sliding collision with gravity, floor detection, and step-up; spawn at the `PlayerMarker` entity with sector-center fallback.
+  - HUD: FPS, map, player position, brush/entity/texture counts, models drawn, and movement mode.
+  - `--dry-run` headless load + walk simulation, and retail-map regression tests (skipped when assets are absent).
+
+### Changed
+- All workspace crates are versioned `0.3.0`.
+
 ## [0.2.0]
 
 ### Added

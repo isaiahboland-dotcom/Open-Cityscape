@@ -62,7 +62,7 @@ jobs:
         run: cargo test --workspace
 
       - name: Build release binaries
-        run: cargo build --release -p opencityscape-studio -p se1-import --bin opencityscape-studio --bin se1-pack
+        run: cargo build --release -p opencityscape-studio -p opencityscape-engine -p se1-import --bin opencityscape-studio --bin opencityscape-engine --bin se1-pack
 
       - name: Package Linux archive
         if: runner.os == 'Linux'
@@ -72,6 +72,7 @@ jobs:
           rm -rf "$STAGE_DIR" "${STAGE_DIR}.tar.gz"
           mkdir -p "$STAGE_DIR"
           cp target/release/opencityscape-studio "$STAGE_DIR/"
+          cp target/release/opencityscape-engine "$STAGE_DIR/"
           cp target/release/se1-pack "$STAGE_DIR/"
           cp README.md "$STAGE_DIR/"
           if [ -f LICENSE ]; then
@@ -88,6 +89,7 @@ jobs:
           if (Test-Path "$stageDir.zip") { Remove-Item -Force "$stageDir.zip" }
           New-Item -ItemType Directory -Path $stageDir | Out-Null
           Copy-Item target\release\opencityscape-studio.exe $stageDir\
+          Copy-Item target\release\opencityscape-engine.exe $stageDir\
           Copy-Item target\release\se1-pack.exe $stageDir\
           Copy-Item README.md $stageDir\
           if (Test-Path LICENSE) {
