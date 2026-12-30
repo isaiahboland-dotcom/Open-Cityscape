@@ -5,6 +5,8 @@ mod mdl_anim;
 mod mdl_encode;
 pub mod tex;
 pub mod wld;
+mod wld_encode;
+mod wld_json;
 
 use std::fmt;
 
@@ -495,10 +497,46 @@ impl Writer {
         self.buf.extend_from_slice(&v.to_le_bytes());
     }
 
+    pub fn write_f64(&mut self, v: f64) {
+        self.buf.extend_from_slice(&v.to_le_bytes());
+    }
+
     pub fn write_vec3_f32(&mut self, v: [f32; 3]) {
         self.write_f32(v[0]);
         self.write_f32(v[1]);
         self.write_f32(v[2]);
+    }
+
+    pub fn write_placement(&mut self, p: Placement3D) {
+        self.write_vec3_f32(p.position);
+        self.write_vec3_f32(p.angles);
+    }
+
+    pub fn write_mat3_f32(&mut self, m: [f32; 9]) {
+        for v in m {
+            self.write_f32(v);
+        }
+    }
+
+    pub fn write_plane_f32(&mut self, p: Plane3f) {
+        self.write_vec3_f32(p.normal);
+        self.write_f32(p.distance);
+    }
+
+    pub fn write_aabbox_f32(&mut self, b: AaBBox3f) {
+        self.write_vec3_f32(b.min);
+        self.write_vec3_f32(b.max);
+    }
+
+    pub fn write_quat_f32(&mut self, q: [f32; 4]) {
+        for v in q {
+            self.write_f32(v);
+        }
+    }
+
+    /// Overwrites a little-endian `i32` at an existing byte offset in the buffer.
+    pub fn patch_i32(&mut self, offset: usize, val: i32) {
+        self.buf[offset..offset + 4].copy_from_slice(&val.to_le_bytes());
     }
 
     pub fn write_mex2(&mut self, v: [i32; 2]) {

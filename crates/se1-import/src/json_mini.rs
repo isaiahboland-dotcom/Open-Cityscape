@@ -389,7 +389,9 @@ pub fn write_json_string(out: &mut String, s: &str) {
 }
 
 fn format_number(out: &mut String, n: f64) {
-    if n.is_finite() && n.fract() == 0.0 && n.abs() < (u64::MAX as f64) {
+    if !n.is_finite() {
+        out.push_str("null");
+    } else if n.fract() == 0.0 && n.abs() < (u64::MAX as f64) {
         if n < 0.0 {
             let _ = write!(out, "{}", n as i64);
         } else {

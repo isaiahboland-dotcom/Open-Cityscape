@@ -7,6 +7,7 @@ use se1_import::mdl::{
     encode_manifest_to_v10, encode_static_v10, export_mdl_to_anim_dir, MdlEncodeOptions, MdlFile,
 };
 use se1_import::tex::{encode_png_to_v4, TexEncodeOptions, TexFile};
+use se1_import::wld::{export_wld_to_json, patch_wld_bytes_from_json, WldFile};
 
 fn usage() -> &'static str {
     "usage:\n  \
@@ -14,6 +15,8 @@ fn usage() -> &'static str {
      se1-pack obj2mdl <input.obj> <output.mdl> [--mex-width N] [--mex-height N] [--surface NAME]\n  \
      se1-pack anim2mdl <manifest.json> <output.mdl> [--mex-width N] [--mex-height N]\n  \
      se1-pack mdl2anim <input.mdl> <output-dir> [--mip N]\n  \
+     se1-pack wld2json <input.wld> <output.json>\n  \
+     se1-pack json2wld <base.wld> <patch.json> <output.wld>\n  \
      se1-pack pack-gro <input-dir> <output.gro> [--store]"
 }
 
@@ -254,6 +257,59 @@ fn collect_files(root: &Path, dir: &Path, out: &mut Vec<(String, PathBuf)>) -> R
     Ok(())
 }
 
+fn cmd_wld2json(args: &[String]) -> Result<(), String> {
+    if args.len() != 2 {
+        return Err(usage().to_string());
+    }
+    let input = Path::new(&args[0]);
+    let output = Path::new(&args[1]);
+    let bytes = fs::read(input).map_err(|e| format!("read {}: {e}", input.display()))?;
+    let wld = WldFile::parse(&bytes).map_err(|e| e.to_string())?;
+    let json = export_wld_to_json(&wld);
+    ensure_parent_dir(output)?;
+    fs::write(output, json.as_bytes()).map_err(|e| format!("write {}: {e}", output.display()))?;
+    println!(
+        "wld2json: {} -> {} (brushes={}, entities={}, brush_textures={}, {} bytes)",
+        input.display(),
+        output.display(),
+        wld.brushes.len(),
+        wld.entities.len(),
+        wld.brush_dict_entries.len(),
+        json.len()
+    );
+    Ok(())
+}
+
+fn cmd_json2wld(args: &[String]) -> Result<(), String> {
+    if args.len() != 3 {
+        return Err(usage().to_string());
+    }
+    let base_path = Path::new(&args[0]);
+    let patch_path = Path::new(&args[1]);
+    let output = Path::new(&args[2]);
+    let base_bytes =
+        fs::read(base_path).map_err(|e| format!("read {}: {e}", base_path.display()))?;
+    let patch_json = fs::read_to_string(patch_path)
+        .map_err(|e| format!("read {}: {e}", patch_path.display()))?;
+    let (wld_bytes, summary) =
+        patch_wld_bytes_from_json(&base_bytes, &patch_json).map_err(|e| e.to_string())?;
+    ensure_parent_dir(output)?;
+    fs::write(output, &wld_bytes).map_err(|e| format!("write {}: {e}", output.display()))?;
+    println!(
+        "json2wld: {} + {} -> {} (world_updated={}, textures_swapped={}, modified={}, added={}, removed={}, {} bytes)",
+        base_path.display(),
+        patch_path.display(),
+        output.display(),
+        summary.world_updated,
+        summary.brush_textures_swapped,
+        summary.entities_modified,
+        summary.entities_added,
+        summary.entities_removed,
+        wld_bytes.len()
+    );
+    Ok(())
+}
+
 fn cmd_pack_gro(args: &[String]) -> Result<(), String> {
     if args.len() < 2 {
         return Err(usage().to_string());
@@ -310,6 +366,8 @@ fn main() -> ExitCode {
         "obj2mdl" => cmd_obj2mdl(rest),
         "anim2mdl" => cmd_anim2mdl(rest),
         "mdl2anim" => cmd_mdl2anim(rest),
+        "wld2json" => cmd_wld2json(rest),
+        "json2wld" => cmd_json2wld(rest),
         "pack-gro" => cmd_pack_gro(rest),
         "-h" | "--help" | "help" => {
             println!("{}", usage());

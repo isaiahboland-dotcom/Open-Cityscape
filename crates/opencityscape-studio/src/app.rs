@@ -6,6 +6,7 @@ use se1_import::mdl::{
     encode_manifest_to_v10, encode_static_v10, export_mdl_to_anim_dir, MdlEncodeOptions, MdlFile,
 };
 use se1_import::tex::{encode_png_to_v4, TexEncodeOptions};
+use se1_import::wld::{apply_wld_json_patch, export_wld_to_json, WldFile};
 
 use crate::inspectors::{draw_inspector, load_asset, write_rgba_png, InspectorAction, LoadedAsset};
 use crate::vfs::{AssetIndex, AssetKind, FolderNode};
@@ -275,6 +276,96 @@ impl StudioApp {
                         }
                         Err(e) => {
                             self.set_status(format!("Animated MDL encode failed: {e}"), true);
+                        }
+                    }
+                }
+            }
+            InspectorAction::StageWld => {
+                let encode_result = match self.loaded.as_ref() {
+                    Some(LoadedAsset::Wld(state)) => state.wld.encode().and_then(|bytes| {
+                        WldFile::parse(&bytes)?;
+                        Ok(bytes)
+                    }),
+                    _ => return,
+                };
+                match encode_result {
+                    Ok(wld_bytes) => {
+                        let len = wld_bytes.len();
+                        self.vfs.stage_override(rel_path.clone(), wld_bytes);
+                        if let Some(LoadedAsset::Wld(state)) = self.loaded.as_mut() {
+                            state.dirty = false;
+                        }
+                        self.set_status(
+                            format!("Staged {rel_path} ({len} bytes, verified round-trip)"),
+                            false,
+                        );
+                    }
+                    Err(e) => {
+                        self.set_status(format!("WLD encode/verify failed: {e}"), true);
+                    }
+                }
+            }
+            InspectorAction::ExportWldJson => {
+                let Some(LoadedAsset::Wld(state)) = self.loaded.as_ref() else {
+                    return;
+                };
+                if let Some(dest) = rfd::FileDialog::new()
+                    .add_filter("JSON", &["json"])
+                    .set_file_name(format!("{default_stem}.json"))
+                    .save_file()
+                {
+                    let json = export_wld_to_json(&state.wld);
+                    match fs::write(&dest, json) {
+                        Ok(()) => {
+                            self.set_status(
+                                format!("Exported WLD JSON to {}", dest.display()),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(format!("WLD JSON export failed: {e}"), true);
+                        }
+                    }
+                }
+            }
+            InspectorAction::ApplyWldPatch => {
+                let Some(LoadedAsset::Wld(state)) = self.loaded.as_ref() else {
+                    return;
+                };
+                let base_wld = state.wld.clone();
+                if let Some(src) = rfd::FileDialog::new()
+                    .add_filter("JSON Patch", &["json"])
+                    .pick_file()
+                {
+                    let result = fs::read_to_string(&src)
+                        .map_err(|e| format!("read {}: {e}", src.display()))
+                        .and_then(|json_str| {
+                            let mut patched = base_wld;
+                            let summary = apply_wld_json_patch(&mut patched, &json_str)
+                                .map_err(|e| e.to_string())?;
+                            let bytes = patched.encode().map_err(|e| e.to_string())?;
+                            WldFile::parse(&bytes).map_err(|e| e.to_string())?;
+                            Ok((bytes, summary))
+                        });
+                    match result {
+                        Ok((wld_bytes, summary)) => {
+                            let len = wld_bytes.len();
+                            self.vfs.stage_override(rel_path.clone(), wld_bytes);
+                            self.select_asset(ctx, rel_path.clone());
+                            self.set_status(
+                                format!(
+                                    "Applied patch to {rel_path} ({len} bytes): world_updated={}, tex_swapped={}, modified={}, added={}, removed={}",
+                                    summary.world_updated,
+                                    summary.brush_textures_swapped,
+                                    summary.entities_modified,
+                                    summary.entities_added,
+                                    summary.entities_removed
+                                ),
+                                false,
+                            );
+                        }
+                        Err(e) => {
+                            self.set_status(format!("WLD patch failed: {e}"), true);
                         }
                     }
                 }

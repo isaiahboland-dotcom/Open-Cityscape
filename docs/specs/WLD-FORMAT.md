@@ -621,6 +621,23 @@ v = s * md_fVoS + t * md_fVoT + md_fVOffset
 
 Sources: `Sources/Engine/Brushes/Brush.cpp:206-243`, `Sources/Engine/Brushes/Brush.h:119-145`, `Sources/Engine/Math/TextureMapping.cpp:27-46,216-227`.
 
+### 8.4 `ANGLE3D` to `FLOATmatrix3D` Rotation Matrix
+
+Given an entity's `ANGLE3D` `(heading, pitch, bank)` in degrees, convert each angle to radians (`h`, `p`, `b`) and compute the row-major 3×3 rotation matrix `FLOATmatrix3D`:
+
+```
+ch, sh = cos(h), sin(h)
+cp, sp = cos(p), sin(p)
+cb, sb = cos(b), sin(b)
+m = [
+  ch*cb + sh*sp*sb,  -ch*sb + sh*sp*cb,  sh*cp,
+  cp*sb,              cp*cb,             -sp,
+ -sh*cb + ch*sp*sb,   sh*sb + ch*sp*cb,  ch*cp
+]
+```
+
+This formula was empirically verified with `0.000000` maximum absolute error against all 15 vanilla Build 10000.3 `.wld` maps.
+
 ---
 
 ## 9. Terrain Archive (`TRAR` ... `EOTA`, Optional)
@@ -634,3 +651,39 @@ If the chunk tag immediately following `EOAR` (still inside the brush dictionary
 | End tag | 4 ASCII bytes | raw | 4 | `EOTA` |
 
 Sources: `Sources/Engine/Terrain/TerrainArchive.cpp:36-75`, `Sources/Engine/Terrain/Terrain.cpp:1855-1939`.
+
+---
+
+## 10. Empirical Build 10000.3 Audit Summary
+
+All 15 vanilla Build 10000.3 `.wld` maps—10 deathmatch maps (`DM_01_CS.wld`–`DM_10_W.wld`) and 5 campaign maps (`_1_wilderness.wld`–`_5_Slums.wld`)—were audited and parse cleanly to EOF with zero errors.
+
+| Item | Observed Value / Status |
+| --- | --- |
+| `BUIV` build major | `10000` in all 15 maps |
+| `WSTA` version | `9` in all 15 maps |
+| `DTRS` marker | Present on both brush `WLIF` and state `WLIF` in all 15 maps |
+| `SSM3` mission count | `1` for deathmatch maps; `8` for campaign maps |
+| `TRAR` terrain archive | Absent in all 15 maps (`terrain_count = 0`) |
+| `NFID` | Present in all 15 maps |
+| `TBPS` | Present in all 15 maps |
+| `ENs2` + `ENT4` | Present in all 15 maps |
+| `ENOR` | Present in all 15 maps |
+| `ESL2` ... `ESLE` | Present in all 15 maps |
+| `WEND` at EOF | Present in all 15 maps |
+| Brush `DICT` entry count | `21..145` |
+| State `DICT` entry count | `54..317` |
+| Entity count (`ENs2`) | `222..8102` |
+| `ANGLE3D` → `FLOATmatrix3D` max error | `0.000000` across all 15 maps |
+
+---
+
+## 11. Lossless Round-Trip Editing Strategy
+
+To guarantee that edited `.wld` files remain valid for Build 10000.3 without regenerating engine-internal spatial data:
+
+- **Brush payload preservation:** Copy the `BRAR ... EOAR` payload (and optional `TRAR ... EOTA` section) verbatim so brush geometry, BSP trees, shadow maps, and portal-sector links remain untouched.
+- **Brush texture swapping:** Modify texture references by updating entries inside the brush `DICT ... DEND` filename table while preserving entry count and indices.
+- **World state (`WSTA`) re-serialization:** Re-serialize `WSTA` in full with recalculated `DPOS`/`DICT`/`DEND` byte offsets, preserving the original state dictionary index ordering and appending new filenames only when introduced by edits.
+- **Opaque parameter and trailer preservation:** Preserve `CSoundObject` 80-byte parameter blocks and `ENT4` subclass trailers verbatim, recalculating `ENT4.data_size` on write.
+- **Deferred to future releases:** Full brush geometry, BSP, and shadow-map authoring, as well as field-level decoding of `CSoundObject` parameter blocks and entity subclass trailers.

@@ -1,14 +1,14 @@
-use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 
 use eframe::egui::{self, Color32, ColorImage, Rect, TextureOptions, Vec2};
 use se1_import::mdl::MdlFile;
 use se1_import::tex::TexFile;
-use se1_import::wld::{WldFile, WldStats};
+use se1_import::wld::WldFile;
 
 use crate::mdl_viewport::{draw_mdl_viewport, MdlViewportState};
 use crate::vfs::AssetKind;
+use crate::wld_inspector::{draw_wld_inspector, WldInspectorState};
 
 /// Parsed asset held for the currently selected virtual path.
 pub enum LoadedAsset {
@@ -22,12 +22,7 @@ pub enum LoadedAsset {
         mdl: MdlFile,
         viewport: MdlViewportState,
     },
-    Wld {
-        wld: WldFile,
-        stats: WldStats,
-        class_counts: Vec<(String, usize)>,
-        entity_search: String,
-    },
+    Wld(Box<WldInspectorState>),
     Other {
         size: usize,
     },
@@ -43,6 +38,9 @@ pub enum InspectorAction {
     ExportAnimSequence,
     ReplaceFromObj,
     ReplaceFromAnimManifest,
+    StageWld,
+    ExportWldJson,
+    ApplyWldPatch,
     RevertOverride,
 }
 
@@ -83,21 +81,7 @@ pub fn load_asset(
             Err(e) => LoadedAsset::Error(format!("MDL parse failed: {e}")),
         },
         AssetKind::Wld => match WldFile::parse(bytes) {
-            Ok(wld) => {
-                let stats = wld.stats();
-                let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-                for ent in &wld.entities {
-                    *counts.entry(ent.class_file.clone()).or_default() += 1;
-                }
-                let mut class_counts: Vec<(String, usize)> = counts.into_iter().collect();
-                class_counts.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-                LoadedAsset::Wld {
-                    wld,
-                    stats,
-                    class_counts,
-                    entity_search: String::new(),
-                }
-            }
+            Ok(wld) => LoadedAsset::Wld(Box::new(WldInspectorState::new(wld))),
             Err(e) => LoadedAsset::Error(format!("WLD parse failed: {e}")),
         },
         AssetKind::Other => LoadedAsset::Other { size: bytes.len() },
@@ -409,70 +393,8 @@ pub fn draw_inspector(
             ui.separator();
             draw_mdl_viewport(ui, mdl, viewport);
         }
-        LoadedAsset::Wld {
-            wld,
-            stats,
-            class_counts,
-            entity_search,
-        } => {
-            ui.label("Read-only world summary");
-            ui.add_space(4.0);
-            egui::Grid::new("wld_meta_grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([16.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label("World Name:");
-                    ui.monospace(&wld.world_info.world_name);
-                    ui.label("Missions (SSM3):");
-                    ui.monospace(format!("{}", wld.world_info.missions.len()));
-                    ui.end_row();
-
-                    ui.label("Brushes:");
-                    ui.monospace(format!("{}", stats.brushes));
-                    ui.label("Sectors:");
-                    ui.monospace(format!("{}", stats.sectors));
-                    ui.end_row();
-
-                    ui.label("Polygons:");
-                    ui.monospace(format!("{}", stats.polygons));
-                    ui.label("Portals:");
-                    ui.monospace(format!("{}", stats.portals));
-                    ui.end_row();
-
-                    ui.label("MIPs:");
-                    ui.monospace(format!("{}", stats.mips));
-                    ui.label("Entities:");
-                    ui.monospace(format!("{}", stats.entities));
-                    ui.end_row();
-                });
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.label("Filter entity classes:");
-                ui.text_edit_singleline(entity_search);
-            });
-            let query = entity_search.trim().to_ascii_lowercase();
-
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                egui::Grid::new("wld_entities_grid")
-                    .num_columns(2)
-                    .striped(true)
-                    .spacing([24.0, 4.0])
-                    .show(ui, |ui| {
-                        ui.strong("Count");
-                        ui.strong("Entity Class (.ecl)");
-                        ui.end_row();
-                        for (cls, count) in class_counts.iter() {
-                            if !query.is_empty() && !cls.to_ascii_lowercase().contains(&query) {
-                                continue;
-                            }
-                            ui.monospace(format!("{count}"));
-                            ui.monospace(cls);
-                            ui.end_row();
-                        }
-                    });
-            });
+        LoadedAsset::Wld(state) => {
+            action = draw_wld_inspector(ui, is_staged, state);
         }
         LoadedAsset::Other { size } => {
             ui.label(format!("Unsupported preview type ({size} bytes)."));

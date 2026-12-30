@@ -169,33 +169,33 @@ fn test_vanilla_animated_mdl_round_trip() {
         for f in 0..orig.frame_count as usize {
             let ob = orig.frame_bboxes[f];
             let rb = redec.frame_bboxes[f];
-            for a in 0..3 {
+            for (a, &axis_tol) in tol.iter().enumerate() {
                 assert!(
-                    (ob.min[a] - rb.min[a]).abs() <= tol[a] + 0.01,
+                    (ob.min[a] - rb.min[a]).abs() <= axis_tol + 0.01,
                     "{entry_name} frame {f} bbox.min[{a}]: orig={} redec={} tol={}",
                     ob.min[a],
                     rb.min[a],
-                    tol[a]
+                    axis_tol
                 );
                 assert!(
-                    (ob.max[a] - rb.max[a]).abs() <= tol[a] + 0.01,
+                    (ob.max[a] - rb.max[a]).abs() <= axis_tol + 0.01,
                     "{entry_name} frame {f} bbox.max[{a}]: orig={} redec={} tol={}",
                     ob.max[a],
                     rb.max[a],
-                    tol[a]
+                    axis_tol
                 );
             }
 
             let op = orig.frame_positions(f).unwrap();
             let rp = redec.frame_positions(f).unwrap();
             for (vi, (ov, rv)) in op.iter().zip(rp.iter()).enumerate() {
-                for a in 0..3 {
+                for (a, &axis_tol) in tol.iter().enumerate() {
                     assert!(
-                        (ov[a] - rv[a]).abs() <= tol[a],
+                        (ov[a] - rv[a]).abs() <= axis_tol,
                         "{entry_name} frame {f} vert {vi} axis {a}: orig={} redec={} tol={}",
                         ov[a],
                         rv[a],
-                        tol[a]
+                        axis_tol
                     );
                 }
             }

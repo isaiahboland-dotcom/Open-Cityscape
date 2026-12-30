@@ -4,6 +4,7 @@ mod app;
 mod inspectors;
 mod mdl_viewport;
 mod vfs;
+mod wld_inspector;
 
 use std::any::Any;
 use std::panic::Location;

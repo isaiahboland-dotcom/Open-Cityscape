@@ -1,0 +1,669 @@
+use std::collections::BTreeMap;
+
+use eframe::egui::{self, Color32};
+use se1_import::wld::{
+    angles_to_rotation_matrix, EntityInstance, PropertyValue, WldFile, WldStats, ENF_DELETED,
+};
+
+use crate::inspectors::InspectorAction;
+
+/// Editable UI state for a loaded `.wld` world asset.
+pub struct WldInspectorState {
+    pub wld: WldFile,
+    pub stats: WldStats,
+    pub class_counts: Vec<(String, usize)>,
+    pub entity_search: String,
+    pub class_filter: Option<String>,
+    pub selected_entity_id: Option<u32>,
+    pub bg_color_hex: String,
+    pub show_deleted: bool,
+    pub dirty: bool,
+}
+
+impl WldInspectorState {
+    pub fn new(wld: WldFile) -> Self {
+        let stats = wld.stats();
+        let class_counts = compute_class_counts(&wld);
+        let bg_color_hex = format!("0x{:08X}", wld.background_color);
+        Self {
+            wld,
+            stats,
+            class_counts,
+            entity_search: String::new(),
+            class_filter: None,
+            selected_entity_id: None,
+            bg_color_hex,
+            show_deleted: false,
+            dirty: false,
+        }
+    }
+
+    /// Recomputes summary statistics and entity class counts after structural edits.
+    pub fn refresh_stats(&mut self) {
+        self.stats = self.wld.stats();
+        self.class_counts = compute_class_counts(&self.wld);
+    }
+}
+
+fn compute_class_counts(wld: &WldFile) -> Vec<(String, usize)> {
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for ent in &wld.entities {
+        if (ent.flags & ENF_DELETED) != 0 {
+            continue;
+        }
+        *counts.entry(ent.class_file.clone()).or_default() += 1;
+    }
+    let mut list: Vec<(String, usize)> = counts.into_iter().collect();
+    list.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    list
+}
+
+fn short_class_name(class_file: &str) -> &str {
+    class_file
+        .rsplit(['\\', '/'])
+        .next()
+        .unwrap_or(class_file)
+        .strip_suffix(".ecl")
+        .unwrap_or_else(|| class_file.rsplit(['\\', '/']).next().unwrap_or(class_file))
+}
+
+fn parse_hex_u32(s: &str) -> Option<u32> {
+    let trimmed = s.trim();
+    let hex = trimmed
+        .strip_prefix("0x")
+        .or_else(|| trimmed.strip_prefix("0X"))
+        .or_else(|| trimmed.strip_prefix('#'))
+        .unwrap_or(trimmed);
+    if hex.is_empty() || hex.len() > 8 {
+        return None;
+    }
+    u32::from_str_radix(hex, 16).ok()
+}
+
+fn clone_entity(wld: &mut WldFile, template_id: u32) -> Option<u32> {
+    let template = wld.entities.iter().find(|e| e.entity_id == template_id)?;
+    let mut cloned = template.clone();
+    let new_id = wld.next_entity_id;
+    wld.next_entity_id = wld.next_entity_id.saturating_add(1);
+    cloned.entity_id = new_id;
+
+    let is_deleted = (cloned.flags & ENF_DELETED) != 0;
+    wld.entities.push(cloned);
+    if !is_deleted {
+        wld.entity_order.push(new_id);
+    }
+    for link in &mut wld.entity_sector_links {
+        if link.entity_ids.contains(&template_id) && !link.entity_ids.contains(&new_id) {
+            link.entity_ids.push(new_id);
+        }
+    }
+    Some(new_id)
+}
+
+fn delete_entity(wld: &mut WldFile, target_id: u32) -> bool {
+    let Some(ent) = wld.entities.iter_mut().find(|e| e.entity_id == target_id) else {
+        return false;
+    };
+    ent.flags |= ENF_DELETED;
+    wld.entity_order.retain(|&id| id != target_id);
+    for link in &mut wld.entity_sector_links {
+        link.entity_ids.retain(|&id| id != target_id);
+    }
+    true
+}
+
+/// Renders the interactive `.wld` inspector and entity editor.
+pub fn draw_wld_inspector(
+    ui: &mut egui::Ui,
+    is_staged: bool,
+    state: &mut WldInspectorState,
+) -> Option<InspectorAction> {
+    let mut action = None;
+
+    // Toolbar
+    ui.horizontal_wrapped(|ui| {
+        if ui
+            .add_enabled(state.dirty, egui::Button::new("Stage Changes"))
+            .clicked()
+        {
+            action = Some(InspectorAction::StageWld);
+        }
+        if ui.button("Export WLD JSON...").clicked() {
+            action = Some(InspectorAction::ExportWldJson);
+        }
+        if ui.button("Apply WLD Patch...").clicked() {
+            action = Some(InspectorAction::ApplyWldPatch);
+        }
+        if is_staged && ui.button("Revert Override").clicked() {
+            action = Some(InspectorAction::RevertOverride);
+        }
+        if state.dirty {
+            ui.colored_label(Color32::from_rgb(240, 190, 70), "* Unstaged edits");
+        }
+    });
+    ui.add_space(4.0);
+
+    // Collapsible World Metadata section
+    egui::CollapsingHeader::new("World Metadata")
+        .id_salt("wld_metadata_header")
+        .default_open(true)
+        .show(ui, |ui| {
+            egui::Grid::new("wld_editable_meta_grid")
+                .num_columns(2)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    ui.label("World Name:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.wld.world_info.world_name)
+                                .desired_width(340.0),
+                        )
+                        .changed()
+                    {
+                        if let Some(bwi) = state.wld.brush_world_info.as_mut() {
+                            bwi.world_name = state.wld.world_info.world_name.clone();
+                        }
+                        state.dirty = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Description:");
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut state.wld.world_info.description)
+                                .desired_width(340.0),
+                        )
+                        .changed()
+                    {
+                        if let Some(bwi) = state.wld.brush_world_info.as_mut() {
+                            bwi.description = state.wld.world_info.description.clone();
+                        }
+                        state.dirty = true;
+                    }
+                    ui.end_row();
+
+                    ui.label("Background Color (0xRRGGBBAA):");
+                    ui.horizontal(|ui| {
+                        let resp = ui.add(
+                            egui::TextEdit::singleline(&mut state.bg_color_hex)
+                                .desired_width(120.0)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                        let parsed = parse_hex_u32(&state.bg_color_hex);
+                        if resp.changed() {
+                            if let Some(c) = parsed {
+                                state.wld.background_color = c;
+                                state.dirty = true;
+                            }
+                        }
+                        let c = state.wld.background_color;
+                        let swatch = Color32::from_rgb(
+                            ((c >> 24) & 0xFF) as u8,
+                            ((c >> 16) & 0xFF) as u8,
+                            ((c >> 8) & 0xFF) as u8,
+                        );
+                        let (rect, _) =
+                            ui.allocate_exact_size(egui::vec2(18.0, 18.0), egui::Sense::hover());
+                        ui.painter().rect_filled(rect, 2.0, swatch);
+                        if parsed.is_none() {
+                            ui.colored_label(Color32::LIGHT_RED, "Invalid hex");
+                        }
+                    });
+                    ui.end_row();
+                });
+
+            ui.add_space(4.0);
+            egui::Grid::new("wld_counts_grid")
+                .num_columns(4)
+                .striped(true)
+                .spacing([16.0, 3.0])
+                .show(ui, |ui| {
+                    ui.label("Brushes:");
+                    ui.monospace(format!("{}", state.stats.brushes));
+                    ui.label("Sectors:");
+                    ui.monospace(format!("{}", state.stats.sectors));
+                    ui.end_row();
+
+                    ui.label("Polygons:");
+                    ui.monospace(format!("{}", state.stats.polygons));
+                    ui.label("Portals:");
+                    ui.monospace(format!("{}", state.stats.portals));
+                    ui.end_row();
+
+                    ui.label("MIPs:");
+                    ui.monospace(format!("{}", state.stats.mips));
+                    ui.label("Entities:");
+                    ui.monospace(format!("{}", state.stats.entities));
+                    ui.end_row();
+
+                    ui.label("Missions (SSM3):");
+                    ui.monospace(format!("{}", state.wld.world_info.missions.len()));
+                    ui.label("Brush Textures:");
+                    ui.monospace(format!("{}", state.wld.brush_dict_entries.len()));
+                    ui.end_row();
+                });
+        });
+
+    ui.separator();
+
+    // Filter controls
+    ui.horizontal_wrapped(|ui| {
+        ui.label("Search:");
+        ui.add(
+            egui::TextEdit::singleline(&mut state.entity_search)
+                .hint_text("ID, class, or name")
+                .desired_width(180.0),
+        );
+
+        let selected_cls_label = state
+            .class_filter
+            .as_deref()
+            .map(short_class_name)
+            .unwrap_or("All classes");
+        egui::ComboBox::from_id_salt("wld_class_filter")
+            .selected_text(selected_cls_label)
+            .width(180.0)
+            .show_ui(ui, |ui| {
+                if ui
+                    .selectable_label(state.class_filter.is_none(), "All classes")
+                    .clicked()
+                {
+                    state.class_filter = None;
+                }
+                for (cls, count) in &state.class_counts {
+                    let label = format!("{} ({count})", short_class_name(cls));
+                    let is_sel = state.class_filter.as_deref() == Some(cls.as_str());
+                    if ui.selectable_label(is_sel, label).clicked() {
+                        state.class_filter = Some(cls.clone());
+                    }
+                }
+            });
+
+        ui.checkbox(&mut state.show_deleted, "Show deleted");
+    });
+
+    ui.add_space(4.0);
+
+    // Split entity list + selected entity editor
+    let avail = ui.available_size();
+    let list_width = (avail.x * 0.42).clamp(240.0, 420.0);
+    let body_height = (avail.y - 8.0).max(160.0);
+
+    ui.horizontal_top(|ui| {
+        // Left column: entity list
+        ui.allocate_ui_with_layout(
+            egui::vec2(list_width, body_height),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                let query = state.entity_search.trim().to_ascii_lowercase();
+                let mut visible_count = 0usize;
+
+                egui::ScrollArea::vertical()
+                    .id_salt("wld_entity_list_scroll")
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        for ent in &state.wld.entities {
+                            let is_deleted = (ent.flags & ENF_DELETED) != 0;
+                            if is_deleted && !state.show_deleted {
+                                continue;
+                            }
+                            if let Some(cf) = &state.class_filter {
+                                if &ent.class_file != cf {
+                                    continue;
+                                }
+                            }
+                            let disp_name = ent.display_name().unwrap_or("");
+                            if !query.is_empty() {
+                                let id_str = ent.entity_id.to_string();
+                                let matches_id = id_str.contains(&query);
+                                let matches_cls =
+                                    ent.class_file.to_ascii_lowercase().contains(&query);
+                                let matches_name = disp_name.to_ascii_lowercase().contains(&query);
+                                if !matches_id && !matches_cls && !matches_name {
+                                    continue;
+                                }
+                            }
+                            visible_count += 1;
+
+                            let pos = ent.placement.position;
+                            let short_cls = short_class_name(&ent.class_file);
+                            let mut label = format!("#{} {}", ent.entity_id, short_cls);
+                            if !disp_name.is_empty() {
+                                label.push_str(&format!(" — {disp_name}"));
+                            }
+                            if is_deleted {
+                                label.push_str(" [DEL]");
+                            }
+                            label.push_str(&format!(
+                                " ({:.1}, {:.1}, {:.1})",
+                                pos[0], pos[1], pos[2]
+                            ));
+
+                            let is_sel = state.selected_entity_id == Some(ent.entity_id);
+                            let text = if is_deleted {
+                                egui::RichText::new(label)
+                                    .color(Color32::GRAY)
+                                    .strikethrough()
+                            } else {
+                                egui::RichText::new(label).size(12.0)
+                            };
+                            if ui.selectable_label(is_sel, text).clicked() {
+                                state.selected_entity_id = Some(ent.entity_id);
+                            }
+                        }
+                        if visible_count == 0 {
+                            ui.weak("No matching entities.");
+                        }
+                    });
+            },
+        );
+
+        ui.separator();
+
+        // Right column: selected entity editor
+        let detail_width = ui.available_width().max(240.0);
+        ui.allocate_ui_with_layout(
+            egui::vec2(detail_width, body_height),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                let Some(sel_id) = state.selected_entity_id else {
+                    ui.weak("Select an entity from the list to inspect or edit.");
+                    return;
+                };
+
+                let mut pending_clone = false;
+                let mut pending_delete = false;
+                let mut modified = false;
+
+                if let Some(ent) = state
+                    .wld
+                    .entities
+                    .iter_mut()
+                    .find(|e| e.entity_id == sel_id)
+                {
+                    draw_entity_editor(
+                        ui,
+                        ent,
+                        &mut pending_clone,
+                        &mut pending_delete,
+                        &mut modified,
+                    );
+                } else {
+                    state.selected_entity_id = None;
+                    ui.weak("Selected entity no longer exists.");
+                    return;
+                }
+
+                if modified {
+                    state.dirty = true;
+                }
+                if pending_clone {
+                    if let Some(new_id) = clone_entity(&mut state.wld, sel_id) {
+                        state.selected_entity_id = Some(new_id);
+                        state.refresh_stats();
+                        state.dirty = true;
+                    }
+                } else if pending_delete && delete_entity(&mut state.wld, sel_id) {
+                    state.selected_entity_id = None;
+                    state.refresh_stats();
+                    state.dirty = true;
+                }
+            },
+        );
+    });
+
+    action
+}
+
+fn draw_entity_editor(
+    ui: &mut egui::Ui,
+    ent: &mut EntityInstance,
+    pending_clone: &mut bool,
+    pending_delete: &mut bool,
+    modified: &mut bool,
+) {
+    ui.horizontal_wrapped(|ui| {
+        ui.strong(format!("Entity #{}", ent.entity_id));
+        if (ent.flags & ENF_DELETED) != 0 {
+            ui.colored_label(Color32::LIGHT_RED, "[DELETED]");
+        }
+        if ui.button("Clone Entity").clicked() {
+            *pending_clone = true;
+        }
+        if (ent.flags & ENF_DELETED) == 0 && ui.button("Delete Entity").clicked() {
+            *pending_delete = true;
+        }
+    });
+    ui.monospace(&ent.class_file);
+    ui.separator();
+
+    // Transform & Flags
+    egui::Grid::new("wld_ent_transform_grid")
+        .num_columns(2)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("Position (X, Y, Z):");
+            ui.horizontal(|ui| {
+                let mut changed = false;
+                changed |= ui
+                    .add(egui::DragValue::new(&mut ent.placement.position[0]).speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut ent.placement.position[1]).speed(0.1))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut ent.placement.position[2]).speed(0.1))
+                    .changed();
+                if changed {
+                    *modified = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("Rotation (H, P, B):");
+            ui.horizontal(|ui| {
+                let mut changed = false;
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut ent.placement.angles[0])
+                            .speed(0.5)
+                            .suffix("°"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut ent.placement.angles[1])
+                            .speed(0.5)
+                            .suffix("°"),
+                    )
+                    .changed();
+                changed |= ui
+                    .add(
+                        egui::DragValue::new(&mut ent.placement.angles[2])
+                            .speed(0.5)
+                            .suffix("°"),
+                    )
+                    .changed();
+                if changed {
+                    ent.rotation = angles_to_rotation_matrix(ent.placement.angles);
+                    *modified = true;
+                }
+            });
+            ui.end_row();
+
+            ui.label("Flags / Spawn:");
+            ui.horizontal(|ui| {
+                ui.monospace(format!("flags=0x{:08X}", ent.flags));
+                ui.monospace(format!("spawn=0x{:08X}", ent.spawn_flags));
+                ui.monospace(format!("phys=0x{:08X}", ent.physics_flags));
+                ui.monospace(format!("coll=0x{:08X}", ent.collision_flags));
+            });
+            ui.end_row();
+        });
+
+    ui.separator();
+    ui.strong(format!("Properties ({})", ent.properties.len()));
+
+    egui::ScrollArea::vertical()
+        .id_salt("wld_ent_props_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            if ent.properties.is_empty() {
+                ui.weak("No PRPS properties.");
+                return;
+            }
+            egui::Grid::new("wld_ent_props_grid")
+                .num_columns(2)
+                .striped(true)
+                .spacing([12.0, 4.0])
+                .show(ui, |ui| {
+                    for (idx, prop) in ent.properties.iter_mut().enumerate() {
+                        ui.monospace(format!("0x{:08X} (t{})", prop.id, prop.prop_type));
+                        ui.push_id(idx, |ui| {
+                            if draw_property_value(ui, &mut prop.value) {
+                                *modified = true;
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+        });
+}
+
+fn draw_property_value(ui: &mut egui::Ui, val: &mut PropertyValue) -> bool {
+    match val {
+        PropertyValue::String(s)
+        | PropertyValue::StringTrans(s)
+        | PropertyValue::FileName(s)
+        | PropertyValue::FileNameNoDep(s) => ui
+            .add(egui::TextEdit::singleline(s).desired_width(220.0))
+            .changed(),
+        PropertyValue::Float(v) | PropertyValue::Range(v) => {
+            ui.add(egui::DragValue::new(v).speed(0.1)).changed()
+        }
+        PropertyValue::Angle(v) => ui
+            .add(egui::DragValue::new(v).speed(0.5).suffix("°"))
+            .changed(),
+        PropertyValue::Bool(b) => ui.checkbox(b, "").changed(),
+        PropertyValue::Enum(v)
+        | PropertyValue::Index(v)
+        | PropertyValue::Animation(v)
+        | PropertyValue::IlluminationType(v)
+        | PropertyValue::EntityPtr(v) => ui.add(egui::DragValue::new(v)).changed(),
+        PropertyValue::Color(c) => {
+            let mut rgb = [
+                ((*c >> 24) & 0xFF) as u8,
+                ((*c >> 16) & 0xFF) as u8,
+                ((*c >> 8) & 0xFF) as u8,
+            ];
+            let alpha = *c & 0xFF;
+            let mut changed = ui.color_edit_button_srgb(&mut rgb).changed();
+            if changed {
+                *c = ((rgb[0] as u32) << 24)
+                    | ((rgb[1] as u32) << 16)
+                    | ((rgb[2] as u32) << 8)
+                    | alpha;
+            }
+            let mut hex = format!("0x{:08X}", *c);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut hex)
+                        .desired_width(96.0)
+                        .font(egui::TextStyle::Monospace),
+                )
+                .changed()
+            {
+                if let Some(parsed) = parse_hex_u32(&hex) {
+                    *c = parsed;
+                    changed = true;
+                }
+            }
+            changed
+        }
+        PropertyValue::Flags(f) => {
+            let mut hex = format!("0x{:08X}", *f);
+            if ui
+                .add(
+                    egui::TextEdit::singleline(&mut hex)
+                        .desired_width(110.0)
+                        .font(egui::TextStyle::Monospace),
+                )
+                .changed()
+            {
+                if let Some(parsed) = parse_hex_u32(&hex) {
+                    *f = parsed;
+                    return true;
+                }
+            }
+            false
+        }
+        PropertyValue::Float3D(v) => {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut v[0]).speed(0.1)).changed();
+                changed |= ui.add(egui::DragValue::new(&mut v[1]).speed(0.1)).changed();
+                changed |= ui.add(egui::DragValue::new(&mut v[2]).speed(0.1)).changed();
+            });
+            changed
+        }
+        PropertyValue::Angle3D(v) => {
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                changed |= ui
+                    .add(egui::DragValue::new(&mut v[0]).speed(0.5).suffix("°"))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut v[1]).speed(0.5).suffix("°"))
+                    .changed();
+                changed |= ui
+                    .add(egui::DragValue::new(&mut v[2]).speed(0.5).suffix("°"))
+                    .changed();
+            });
+            changed
+        }
+        PropertyValue::ModelObject(m) => {
+            ui.monospace(format!("Model: {}", m.model_file));
+            false
+        }
+        PropertyValue::AnimObject { texture_file, .. } => {
+            ui.monospace(format!("AnimTex: {texture_file}"));
+            false
+        }
+        PropertyValue::SoundObject(s) => {
+            ui.monospace(format!("Sound: {}", s.sound_file));
+            false
+        }
+        PropertyValue::FloatAABBox3D(b) => {
+            ui.monospace(format!(
+                "BBox min({:.2},{:.2},{:.2}) max({:.2},{:.2},{:.2})",
+                b.min[0], b.min[1], b.min[2], b.max[0], b.max[1], b.max[2]
+            ));
+            false
+        }
+        PropertyValue::FloatPlane3D(p) => {
+            ui.monospace(format!(
+                "Plane n({:.2},{:.2},{:.2}) d={:.2}",
+                p.normal[0], p.normal[1], p.normal[2], p.distance
+            ));
+            false
+        }
+        PropertyValue::Placement3D(p) => {
+            ui.monospace(format!(
+                "Pos({:.2},{:.2},{:.2}) Ang({:.1},{:.1},{:.1})",
+                p.position[0], p.position[1], p.position[2], p.angles[0], p.angles[1], p.angles[2]
+            ));
+            false
+        }
+        PropertyValue::FloatQuat3D(q) => {
+            ui.monospace(format!(
+                "Quat({:.3},{:.3},{:.3},{:.3})",
+                q[0], q[1], q[2], q[3]
+            ));
+            false
+        }
+        PropertyValue::FloatMatrix3D(_) => {
+            ui.monospace("Matrix3x3 (read-only)");
+            false
+        }
+    }
+}

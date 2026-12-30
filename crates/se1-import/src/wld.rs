@@ -3,6 +3,11 @@ use std::fmt::Write as _;
 
 use crate::{format_tag, AaBBox3f, Placement3D, Plane3d, Plane3f, Reader, Result};
 
+pub use crate::wld_encode::encode_wld;
+pub use crate::wld_json::{
+    apply_wld_json_patch, export_wld_to_json, patch_wld_bytes_from_json, WldPatchSummary,
+};
+
 // Sector flags (Section 5.3.1)
 pub const BSCF_SELECTED: u32 = 0x0000_0001;
 pub const BSCF_HIDDEN: u32 = 0x0000_0002;
@@ -74,12 +79,19 @@ pub const EPT_MODELINSTANCE: u8 = 26;
 pub struct WldFile {
     pub build_major: Option<i32>,
     pub brush_world_info: Option<WorldInfo>,
+    pub has_brush_dict: bool,
+    pub brush_dict_entries: Vec<String>,
+    /// Verbatim brush payload bytes (`BRAR ... EOAR` plus optional `TRAR ... EOTA`).
+    pub raw_brush_payload: Vec<u8>,
     pub brushes: Vec<Brush>,
     pub portal_sector_links: Vec<SectorLink>,
     pub terrain_count: i32,
+    pub has_state_dict: bool,
+    pub state_dict_entries: Vec<String>,
     pub state_version: i32,
     pub world_info: WorldInfo,
     pub background_color: u32,
+    pub has_nfid: bool,
     pub next_entity_id: u32,
     pub bg_viewer_id: i32,
     pub backdrop: BackdropParams,
@@ -89,7 +101,9 @@ pub struct WldFile {
     pub thumb_focus: Option<(Placement3D, f32)>,
     pub entity_by_id: bool,
     pub entities: Vec<EntityInstance>,
+    pub has_enor: bool,
     pub entity_order: Vec<u32>,
+    pub has_esl2: bool,
     pub entity_sector_links: Vec<EntitySectorLink>,
 }
 
@@ -105,9 +119,11 @@ pub struct MissionMeta {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorldInfo {
+    pub has_dtrs: bool,
     pub world_name: String,
     pub spawn_flags: u32,
     pub description: String,
+    pub has_ssm3: bool,
     pub missions: Vec<MissionMeta>,
 }
 
@@ -250,8 +266,44 @@ pub struct EntityInstance {
     pub model: Option<ModelObjectRef>,
     pub parent: Option<(i32, Placement3D)>,
     pub properties: Vec<EntityProperty>,
+    pub has_ligh: bool,
     pub light_layers: Vec<[i32; 5]>,
+    pub trailer_bytes: Vec<u8>,
     pub trailer_bytes_skipped: usize,
+}
+
+impl EntityInstance {
+    /// Returns the first non-empty string property value (`String` or `StringTrans`) as a display name.
+    pub fn display_name(&self) -> Option<&str> {
+        for prop in &self.properties {
+            match &prop.value {
+                PropertyValue::String(s) | PropertyValue::StringTrans(s) if !s.is_empty() => {
+                    return Some(s.as_str());
+                }
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
+/// Converts Serious Engine 1 Euler angles `(heading, pitch, bank)` in degrees
+/// to a row-major 3x3 rotation matrix.
+pub fn angles_to_rotation_matrix(angles: [f32; 3]) -> [f32; 9] {
+    let (sh, ch) = angles[0].to_radians().sin_cos();
+    let (sp, cp) = angles[1].to_radians().sin_cos();
+    let (sb, cb) = angles[2].to_radians().sin_cos();
+    [
+        ch * cb + sh * sp * sb,
+        -ch * sb + sh * sp * cb,
+        sh * cp,
+        cp * sb,
+        cp * cb,
+        -sp,
+        -sh * cb + ch * sp * sb,
+        sh * sb + ch * sp * cb,
+        ch * cp,
+    ]
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -330,6 +382,7 @@ pub struct ModelObjectRef {
 #[derive(Debug, Clone, PartialEq)]
 pub struct SoundObjectRef {
     pub sound_file: String,
+    pub raw_params: [u8; 80],
 }
 
 /// Filename dictionary scope (`DPOS` / `DICT ... DEND`).
@@ -415,6 +468,81 @@ impl DictScope {
     }
 }
 
+/// Decodes a Windows-1252 byte slice bijectively to a UTF-8 `String` (preserving all 256 byte values).
+pub(crate) fn decode_cp1252(bytes: &[u8]) -> String {
+    const CP1252_80_9F: [char; 32] = [
+        '\u{20AC}', '\u{0081}', '\u{201A}', '\u{0192}', '\u{201E}', '\u{2026}', '\u{2020}',
+        '\u{2021}', '\u{02C6}', '\u{2030}', '\u{0160}', '\u{2039}', '\u{0152}', '\u{008D}',
+        '\u{017D}', '\u{008F}', '\u{0090}', '\u{2018}', '\u{2019}', '\u{201C}', '\u{201D}',
+        '\u{2022}', '\u{2013}', '\u{2014}', '\u{02DC}', '\u{2122}', '\u{0161}', '\u{203A}',
+        '\u{0153}', '\u{009D}', '\u{017E}', '\u{0178}',
+    ];
+    let mut out = String::with_capacity(bytes.len());
+    for &b in bytes {
+        if (0x80..=0x9F).contains(&b) {
+            out.push(CP1252_80_9F[(b - 0x80) as usize]);
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+/// Encodes a UTF-8 string back to Windows-1252 bytes (inverse of [`decode_cp1252`]).
+pub(crate) fn encode_cp1252(s: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(s.len());
+    for ch in s.chars() {
+        let b = match ch {
+            '\u{0000}'..='\u{007F}' | '\u{00A0}'..='\u{00FF}' => ch as u8,
+            '\u{0081}' | '\u{008D}' | '\u{008F}' | '\u{0090}' | '\u{009D}' => ch as u8,
+            '\u{20AC}' => 0x80,
+            '\u{201A}' => 0x82,
+            '\u{0192}' => 0x83,
+            '\u{201E}' => 0x84,
+            '\u{2026}' => 0x85,
+            '\u{2020}' => 0x86,
+            '\u{2021}' => 0x87,
+            '\u{02C6}' => 0x88,
+            '\u{2030}' => 0x89,
+            '\u{0160}' => 0x8A,
+            '\u{2039}' => 0x8B,
+            '\u{0152}' => 0x8C,
+            '\u{017D}' => 0x8E,
+            '\u{2018}' => 0x91,
+            '\u{2019}' => 0x92,
+            '\u{201C}' => 0x93,
+            '\u{201D}' => 0x94,
+            '\u{2022}' => 0x95,
+            '\u{2013}' => 0x96,
+            '\u{2014}' => 0x97,
+            '\u{02DC}' => 0x98,
+            '\u{2122}' => 0x99,
+            '\u{0161}' => 0x9A,
+            '\u{203A}' => 0x9B,
+            '\u{0153}' => 0x9C,
+            '\u{017E}' => 0x9E,
+            '\u{0178}' => 0x9F,
+            other => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(other.encode_utf8(&mut buf).as_bytes());
+                continue;
+            }
+        };
+        out.push(b);
+    }
+    out
+}
+
+fn read_wld_string(r: &mut Reader<'_>) -> Result<String> {
+    let len_offset = r.pos();
+    let len = r.read_i32()?;
+    if len < 0 {
+        return Err(r.err_at(len_offset, format!("negative string length: {len}")));
+    }
+    let bytes = r.read_bytes(len as usize)?;
+    Ok(decode_cp1252(bytes))
+}
+
 fn read_world_info(
     r: &mut Reader<'_>,
     maybe_description: bool,
@@ -422,13 +550,16 @@ fn read_world_info(
 ) -> Result<WorldInfo> {
     if r.peek_tag() == Some(*b"WLIF") {
         r.expect_tag(*b"WLIF")?;
-        if r.peek_tag() == Some(*b"DTRS") {
+        let has_dtrs = if r.peek_tag() == Some(*b"DTRS") {
             r.expect_tag(*b"DTRS")?;
-        }
-        let world_name = r.read_string()?;
+            true
+        } else {
+            false
+        };
+        let world_name = read_wld_string(r)?;
         let spawn_flags = r.read_u32()?;
-        let description = r.read_string()?;
-        let missions = if r.peek_tag() == Some(*b"SSM3") {
+        let description = read_wld_string(r)?;
+        let (has_ssm3, missions) = if r.peek_tag() == Some(*b"SSM3") {
             r.expect_tag(*b"SSM3")?;
             let mc_pos = r.pos();
             let mission_count = r.read_i32()?;
@@ -440,11 +571,11 @@ fn read_world_info(
             }
             let mut list = Vec::with_capacity(mission_count as usize);
             for _ in 0..mission_count {
-                let title = r.read_string()?;
+                let title = read_wld_string(r)?;
                 let faction = r.read_i32()?;
                 let mission_order = r.read_i32()?;
-                let briefing = r.read_string()?;
-                let objective = r.read_string()?;
+                let briefing = read_wld_string(r)?;
+                let objective = read_wld_string(r)?;
                 let thumbnail = if let Some(d) = dict {
                     d.read_filename(r)?
                 } else {
@@ -459,29 +590,35 @@ fn read_world_info(
                     thumbnail,
                 });
             }
-            list
+            (true, list)
         } else {
-            Vec::new()
+            (false, Vec::new())
         };
         Ok(WorldInfo {
+            has_dtrs,
             world_name,
             spawn_flags,
             description,
+            has_ssm3,
             missions,
         })
     } else if maybe_description {
-        let description = r.read_string()?;
+        let description = read_wld_string(r)?;
         Ok(WorldInfo {
+            has_dtrs: false,
             world_name: String::new(),
             spawn_flags: 0,
             description,
+            has_ssm3: false,
             missions: Vec::new(),
         })
     } else {
         Ok(WorldInfo {
+            has_dtrs: false,
             world_name: String::new(),
             spawn_flags: 0,
             description: String::new(),
+            has_ssm3: false,
             missions: Vec::new(),
         })
     }
@@ -1181,8 +1318,11 @@ fn read_sound_object(r: &mut Reader<'_>, dict: &DictScope) -> Result<SoundObject
     let sound_file = dict.read_filename(r)?;
     // 80 bytes after filename per Section 7.4:
     // 2*i32 + 2*f32 + 2*i32 + 6*f32 + 2*i16 + 7*f32 = 8 + 8 + 8 + 24 + 4 + 28 = 80
-    r.skip(80)?;
-    Ok(SoundObjectRef { sound_file })
+    let raw_params = r.read_array::<80>()?;
+    Ok(SoundObjectRef {
+        sound_file,
+        raw_params,
+    })
 }
 
 fn read_properties(r: &mut Reader<'_>, dict: &DictScope) -> Result<Vec<EntityProperty>> {
@@ -1203,7 +1343,7 @@ fn read_properties(r: &mut Reader<'_>, dict: &DictScope) -> Result<Vec<EntityPro
             EPT_BOOL => PropertyValue::Bool(r.read_i32()? != 0),
             EPT_FLOAT => PropertyValue::Float(r.read_f32()?),
             EPT_COLOR => PropertyValue::Color(r.read_u32()?),
-            EPT_STRING => PropertyValue::String(r.read_string()?),
+            EPT_STRING => PropertyValue::String(read_wld_string(r)?),
             EPT_RANGE => PropertyValue::Range(r.read_f32()?),
             EPT_ENTITYPTR => PropertyValue::EntityPtr(r.read_i32()?),
             EPT_FILENAME => PropertyValue::FileName(dict.read_filename(r)?),
@@ -1226,7 +1366,7 @@ fn read_properties(r: &mut Reader<'_>, dict: &DictScope) -> Result<Vec<EntityPro
             EPT_SOUNDOBJECT => PropertyValue::SoundObject(read_sound_object(r, dict)?),
             EPT_STRINGTRANS => {
                 r.expect_tag(*b"DTRS")?;
-                PropertyValue::StringTrans(r.read_string()?)
+                PropertyValue::StringTrans(read_wld_string(r)?)
             }
             EPT_FLOATQUAT3D => PropertyValue::FloatQuat3D(r.read_quat_f32()?),
             EPT_FLOATMATRIX3D => PropertyValue::FloatMatrix3D(r.read_mat3_f32()?),
@@ -1279,6 +1419,7 @@ impl WldFile {
 
         // 4. Brush dictionary begin
         let brush_dict = DictScope::begin(&mut r)?;
+        let brush_payload_start = r.pos();
 
         // 5. Brush archive (BRAR ... EOAR)
         r.expect_tag(*b"BRAR")?;
@@ -1322,10 +1463,16 @@ impl WldFile {
         };
 
         // 7. Brush dictionary end
+        let brush_payload_end = r.pos();
+        let raw_brush_payload = data[brush_payload_start..brush_payload_end].to_vec();
+        let has_brush_dict = brush_dict.enabled;
+        let brush_dict_entries = brush_dict.entries.clone();
         brush_dict.end(&mut r)?;
 
         // 8. State dictionary begin
         let state_dict = DictScope::begin(&mut r)?;
+        let has_state_dict = state_dict.enabled;
+        let state_dict_entries = state_dict.entries.clone();
 
         // 9. World state (WSTA)
         r.expect_tag(*b"WSTA")?;
@@ -1341,11 +1488,11 @@ impl WldFile {
         let world_info = read_world_info(&mut r, true, Some(&state_dict))?;
         let background_color = r.read_u32()?;
 
-        let next_entity_id = if r.peek_tag() == Some(*b"NFID") {
+        let (has_nfid, next_entity_id) = if r.peek_tag() == Some(*b"NFID") {
             r.expect_tag(*b"NFID")?;
-            r.read_u32()?
+            (true, r.read_u32()?)
         } else {
-            1
+            (false, 1)
         };
 
         r.expect_tag(*b"BGVW")?;
@@ -1502,8 +1649,10 @@ impl WldFile {
             let properties =
                 read_properties(&mut r, &state_dict).map_err(|e| e.with_context(ctx.clone()))?;
 
+            let mut has_ligh = false;
             let mut light_layers = Vec::new();
             if r.peek_tag() == Some(*b"LIGH") {
+                has_ligh = true;
                 r.expect_tag(*b"LIGH")?;
                 let lc_pos = r.pos();
                 let layer_count = r.read_i32()?;
@@ -1533,7 +1682,7 @@ impl WldFile {
                     .with_context(ctx));
             }
             let trailer_bytes_skipped = body_end - r.pos();
-            r.set_pos(body_end)?;
+            let trailer_bytes = r.read_bytes(trailer_bytes_skipped)?.to_vec();
 
             entities.push(EntityInstance {
                 entity_id,
@@ -1550,13 +1699,15 @@ impl WldFile {
                 model,
                 parent,
                 properties,
+                has_ligh,
                 light_layers,
+                trailer_bytes,
                 trailer_bytes_skipped,
             });
         }
 
         // ENOR
-        let entity_order = if r.peek_tag() == Some(*b"ENOR") {
+        let (has_enor, entity_order) = if r.peek_tag() == Some(*b"ENOR") {
             r.expect_tag(*b"ENOR")?;
             let oc_pos = r.pos();
             let order_count = r.read_i32()?;
@@ -1567,16 +1718,16 @@ impl WldFile {
             for _ in 0..order_count {
                 order.push(r.read_u32()?);
             }
-            order
+            (true, order)
         } else {
-            Vec::new()
+            (false, Vec::new())
         };
 
         // ESL2 ... ESLE
-        let entity_sector_links = if r.peek_tag() == Some(*b"ESL2") {
-            read_entity_sector_links(&mut r)?
+        let (has_esl2, entity_sector_links) = if r.peek_tag() == Some(*b"ESL2") {
+            (true, read_entity_sector_links(&mut r)?)
         } else {
-            Vec::new()
+            (false, Vec::new())
         };
 
         // 10. State dictionary end
@@ -1595,12 +1746,18 @@ impl WldFile {
         Ok(WldFile {
             build_major,
             brush_world_info,
+            has_brush_dict,
+            brush_dict_entries,
+            raw_brush_payload,
             brushes,
             portal_sector_links,
             terrain_count,
+            has_state_dict,
+            state_dict_entries,
             state_version,
             world_info,
             background_color,
+            has_nfid,
             next_entity_id,
             bg_viewer_id,
             backdrop,
@@ -1610,9 +1767,16 @@ impl WldFile {
             thumb_focus,
             entity_by_id,
             entities,
+            has_enor,
             entity_order,
+            has_esl2,
             entity_sector_links,
         })
+    }
+
+    /// Encodes this world back into Serious Engine 1 `.wld` binary format.
+    pub fn encode(&self) -> Result<Vec<u8>> {
+        encode_wld(self)
     }
 
     pub fn stats(&self) -> WldStats {
